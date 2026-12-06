@@ -1,0 +1,874 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  DEFAULT_GAME_MUSIC_LABEL,
+  HatayAudioEngine,
+  MOSQUE_ADHAN_RADIUS,
+  REGIONAL_INTERLUDE_DURATION_SEC,
+  REGIONAL_MUSIC_TRACKS,
+  SCENE_VOICE_CUES,
+  getMusicTrackForDistrict,
+} from './audio';
+import {
+  BUILDINGS,
+  CAFE_SEATS,
+  ENTERABLE_SHOPS,
+  EXTERNAL_BUILDING_SLOTS,
+  FAST_TRAVEL_POINTS,
+  FOOD_STALLS,
+  MOSQUES,
+  OVERPASSES,
+  PARK_BENCHES,
+  PARK_TREES,
+  PLAYER_SPAWN,
+  ROADS,
+  ROUNDABOUTS,
+  SHOP_CATALOG,
+  STATIC_PROP_COLLIDERS,
+  TRAFFIC_POLICE_POSTS,
+  TRAFFIC_SIGNS,
+  TRASH_BINS,
+  UNDERPASSES,
+  VEHICLE_SPECS,
+  WOODEN_GAZEBOS,
+  getDistrictName,
+  getGroundHeight,
+  getRoadSpeedLimitKmh,
+  getStreetName,
+  getSurfaceHeightAt,
+  isInRiverChannel,
+  isOnBridge,
+  isPointOnAsphaltRoad,
+  registerDynamicBuildingCollider,
+  resolveCircleBuildingCollisions,
+  resolveGradePassSideWalls,
+} from './worldData';
+import {
+  addWantedCrime,
+  chooseNpcBehavior,
+  clampAiToRoadCorridor,
+  clampPedestrianToSidewalk,
+  clearWantedState,
+  computeCameraRelativeMove,
+  computeJoystickVector,
+  evaluateForwardVehicleSensor,
+  getRankForRespect,
+  getTimeOfDayProfile,
+  getTrafficLightState,
+  resolveVehiclePairCollisions,
+  shouldPoliceDisembark,
+  startMission,
+  stepAngleSmooth,
+  stepArrestMeter,
+  stepVehiclePhysics,
+  tickWantedDecay,
+  updateMissionProgress,
+} from './rules';
+
+test('player spawn is on open flat ground outside buildings and outside river', () => {
+  const groundY = getGroundHeight(PLAYER_SPAWN.x, PLAYER_SPAWN.z);
+  assert.equal(groundY, 0);
+  assert.equal(isInRiverChannel(PLAYER_SPAWN.x, PLAYER_SPAWN.z), false);
+  const col = resolveCircleBuildingCollisions({ x: PLAYER_SPAWN.x, z: PLAYER_SPAWN.z }, 0.8, BUILDINGS);
+  assert.equal(col.collided, false);
+});
+
+test('Asi river channel and bridges report accurate heights and river containment', () => {
+  const bridge = isOnBridge(-6, 0);
+  assert.ok(bridge);
+  assert.equal(bridge.id, 'koprubasi');
+  assert.equal(isInRiverChannel(-6, 0), false);
+  assert.ok(getGroundHeight(-6, 0) >= 0.1);
+
+  assert.equal(isOnBridge(-6, 20), null);
+  assert.equal(isInRiverChannel(-6, 20), true);
+  assert.ok(getGroundHeight(-6, 20) < -1.0);
+});
+
+test('building collision pushes actor smoothly outside building AABB', () => {
+  const b = BUILDINGS[0];
+  const col = resolveCircleBuildingCollisions({ x: b.x, z: b.z }, 0.8, BUILDINGS);
+  assert.equal(col.collided, true);
+  const distFromCenter = Math.max(Math.abs(col.x - b.x) - b.w * 0.5, Math.abs(col.z - b.z) - b.d * 0.5);
+  assert.ok(distFromCenter >= 0.79);
+});
+
+test('vehicle physics accelerates, steers, and drifts cleanly with handbrake', () => {
+  const spec = VEHICLE_SPECS.sahin;
+  let state = {
+    x: 18,
+    z: 20,
+    yaw: 0,
+    vx: 0,
+    vz: 0,
+    speed: 0,
+    steerAngle: 0,
+    hp: spec.maxHp,
+    maxHp: spec.maxHp,
+  };
+
+  for (let i = 0; i < 40; i++) {
+    const res = stepVehiclePhysics(state, spec, { throttle: 1, steer: 0, handbrake: false }, 0.05);
+    state = res.next;
+  }
+  assert.ok(state.speed > 18, `expected speed > 18, got ${state.speed}`);
+  assert.ok(state.z > 30, `expected forward movement along +Z, got ${state.z}`);
+
+  const driftRes = stepVehiclePhysics(state, spec, { throttle: 0.8, steer: 1, handbrake: true }, 0.05);
+  assert.ok(driftRes.next.yaw > 0);
+});
+
+test('wanted stars escalate with crimes, decay over cooldown, and clear at Sanayi', () => {
+  let wanted = { stars: 0, heat: 0, cooldownTimer: 0 };
+  wanted = addWantedCrime(wanted, 12);
+  assert.equal(wanted.stars, 1);
+
+  wanted = addWantedCrime(wanted, 35);
+  assert.equal(wanted.stars, 3);
+
+  wanted = tickWantedDecay(wanted, 5);
+  assert.equal(wanted.stars, 3);
+  assert.ok(wanted.cooldownTimer > 0);
+
+  wanted = tickWantedDecay(wanted, 15);
+  wanted = tickWantedDecay(wanted, 10);
+  assert.ok(wanted.stars < 3);
+
+  const cleared = clearWantedState();
+  assert.equal(cleared.stars, 0);
+  assert.equal(cleared.heat, 0);
+});
+
+test('mission lifecycle progresses through collection checkpoints to completion', () => {
+  let active = startMission('uzun_carsi_baharat');
+  assert.ok(active);
+  assert.equal(active.stage, 'active');
+
+  const cps = active.mission.checkpoints!;
+  for (const cp of cps) {
+    const step = updateMissionProgress(active!, cp, 0.5);
+    assert.equal(step.status, 'checkpoint_hit');
+    active = step.next;
+  }
+  assert.equal(active!.stage, 'returning');
+
+  const done = updateMissionProgress(active!, active!.mission.targetPos, 0.5);
+  assert.equal(done.status, 'completed');
+  assert.equal(done.next, null);
+});
+
+test('rank progression and NPC behavior policies match Hatay lore & gameplay rules', () => {
+  assert.equal(getRankForRespect(0).title, 'Antakya Çırağı');
+  assert.equal(getRankForRespect(400).title, 'Uzun Çarşı Ustası');
+  assert.equal(getRankForRespect(1200).title, 'Hatay Efsanesi');
+
+  assert.equal(
+    chooseNpcBehavior({ role: 'police_pursuer', npcPos: { x: 0, z: 0 }, playerPos: { x: 30, z: 0 }, wantedStars: 0, hp: 100 }),
+    'patrol'
+  );
+  assert.equal(
+    chooseNpcBehavior({ role: 'police_pursuer', npcPos: { x: 0, z: 0 }, playerPos: { x: 30, z: 0 }, wantedStars: 2, hp: 100 }),
+    'pursue'
+  );
+  assert.equal(
+    chooseNpcBehavior({ role: 'police_pursuer', npcPos: { x: 0, z: 0 }, playerPos: { x: 6, z: 0 }, wantedStars: 2, hp: 100 }),
+    'ram_telegraph'
+  );
+  assert.equal(
+    chooseNpcBehavior({ role: 'street_vendor', npcPos: { x: 0, z: 0 }, playerPos: { x: 2, z: 0 }, wantedStars: 0, hp: 100 }),
+    'tend_stall'
+  );
+});
+
+test('mobile virtual joystick applies deadzone, clamps radius, and triggers sprint near rim', () => {
+  const dead = computeJoystickVector(3, -3, 50);
+  assert.equal(dead.moveX, 0);
+  assert.equal(dead.moveZ, 0);
+  assert.equal(dead.sprint, false);
+
+  const walk = computeJoystickVector(0, -25, 50);
+  assert.equal(walk.moveX, 0);
+  assert.ok(Math.abs(walk.moveZ - 0.5) < 0.01);
+  assert.equal(walk.sprint, false);
+
+  const sprint = computeJoystickVector(80, -80, 50);
+  assert.equal(sprint.sprint, true);
+  assert.ok(Math.hypot(sprint.normX, sprint.normY) <= 1.0001);
+});
+
+test('enterable shops allow walking through front doorways into interior while side walls block', () => {
+  const bakkal = ENTERABLE_SHOPS.find((s) => s.id === 'ahmet_bakkal');
+  assert.ok(bakkal);
+  assert.equal(bakkal.name, 'Ahmet Bakkal');
+  assert.equal(bakkal.signLabel.includes('SARIYER'), false);
+
+  const doorwayCol = resolveCircleBuildingCollisions({ x: bakkal.x, z: bakkal.z + bakkal.d * 0.5 }, 0.6, BUILDINGS);
+  assert.equal(doorwayCol.collided, false);
+
+  const interiorCol = resolveCircleBuildingCollisions({ x: bakkal.x, z: bakkal.z }, 0.6, BUILDINGS);
+  assert.equal(interiorCol.collided, false);
+
+  const backWallCol = resolveCircleBuildingCollisions({ x: bakkal.x, z: bakkal.z - bakkal.d * 0.5 }, 0.6, BUILDINGS);
+  assert.equal(backWallCol.collided, true);
+});
+
+test('camera-relative movement and smooth angle interpolation remain decoupled and jitter-free', () => {
+  const rightMove = computeCameraRelativeMove(1, 0, 0);
+  assert.ok(rightMove.dirX < -0.99);
+  assert.ok(Math.abs(rightMove.dirZ) < 0.01);
+
+  const wrapped = stepAngleSmooth(Math.PI - 0.1, -Math.PI + 0.1, 10, 0.05);
+  assert.ok(wrapped > Math.PI - 0.1);
+});
+
+test('vehicle pair collisions push overlapping cars apart and transfer momentum cleanly', () => {
+  const cars = [
+    { x: 20, z: 0, yaw: 0, vx: 0, vz: 14, speed: 14, length: 4.3, width: 1.9 },
+    { x: 20, z: 2.2, yaw: 0, vx: 0, vz: 0, speed: 0, length: 4.3, width: 1.9 },
+  ];
+  const events = resolveVehiclePairCollisions(cars);
+  assert.equal(events.length, 1);
+  assert.ok(cars[1].z - cars[0].z > 2.2);
+  assert.ok(cars[1].vz > 0);
+});
+
+test('traffic light cycle transitions cleanly between NS and EW green, yellow, and red', () => {
+  assert.deepEqual(getTrafficLightState(2.0), { ns: 'green', ew: 'red' });
+  assert.deepEqual(getTrafficLightState(7.0), { ns: 'yellow', ew: 'red' });
+  assert.deepEqual(getTrafficLightState(10.0), { ns: 'red', ew: 'green' });
+  assert.deepEqual(getTrafficLightState(15.0), { ns: 'red', ew: 'yellow' });
+});
+
+test('all asphalt roads are unobstructed by buildings, food stalls, cafe seats, and traffic police posts', () => {
+  for (const r of ROADS) {
+    for (const b of BUILDINGS) {
+      const overlapsRoad =
+        r.axis === 'x'
+          ? b.x + b.w * 0.5 > r.min && b.x - b.w * 0.5 < r.max && Math.abs(b.z - r.coord) < r.halfWidth + b.d * 0.5
+          : b.z + b.d * 0.5 > r.min && b.z - b.d * 0.5 < r.max && Math.abs(b.x - r.coord) < r.halfWidth + b.w * 0.5;
+      assert.equal(overlapsRoad, false, `Building ${b.id} overlaps road ${r.axis}=${r.coord}`);
+    }
+    for (const fs of FOOD_STALLS) {
+      const onRoad =
+        r.axis === 'x'
+          ? fs.pos.x > r.min && fs.pos.x < r.max && Math.abs(fs.pos.z - r.coord) < r.halfWidth + 0.4
+          : fs.pos.z > r.min && fs.pos.z < r.max && Math.abs(fs.pos.x - r.coord) < r.halfWidth + 0.4;
+      assert.equal(onRoad, false, `Stall ${fs.id} sits on road ${r.axis}=${r.coord}`);
+    }
+  }
+
+  for (const seat of CAFE_SEATS) {
+    assert.equal(
+      isPointOnAsphaltRoad(seat.seatPos.x, seat.seatPos.z, -0.4),
+      false,
+      `Cafe seat ${seat.id} sits on asphalt road`
+    );
+    const col = resolveCircleBuildingCollisions(seat.seatPos, 0.35, BUILDINGS);
+    assert.equal(col.collided, false, `Cafe seat ${seat.id} collides with a building`);
+  }
+
+  for (const post of TRAFFIC_POLICE_POSTS) {
+    assert.equal(
+      isPointOnAsphaltRoad(post.x, post.z, 0),
+      false,
+      `Traffic police post ${post.id} sits inside road traffic`
+    );
+    const col = resolveCircleBuildingCollisions({ x: post.x, z: post.z }, 0.45, BUILDINGS);
+    assert.equal(col.collided, false, `Traffic police post ${post.id} collides with building`);
+  }
+});
+
+test('clampAiToRoadCorridor keeps off-lane AI cars strictly inside paved asphalt lanes', () => {
+  // Car drifting onto sidewalk beside Volkan Caddesi (x = 20, halfWidth = 5.6 -> max x = 24.6 with 1.0 margin)
+  const clamped = clampAiToRoadCorridor(28.5, 30, 4.0, 10.0, 1.0);
+  assert.equal(clamped.corrected, true);
+  assert.ok(clamped.x <= 24.61, `expected clamped x <= 24.61, got ${clamped.x}`);
+  assert.equal(isPointOnAsphaltRoad(clamped.x, clamped.z, 0.9), true);
+});
+
+test('police disembark and arrest meter trigger properly when player is wanted and close to officers', () => {
+  assert.equal(
+    shouldPoliceDisembark({ x: 20, z: 0 }, 3.0, { x: 28, z: 0 }, 0, false, 1, false),
+    true
+  );
+  assert.equal(
+    shouldPoliceDisembark({ x: 20, z: 0 }, 3.0, { x: 28, z: 0 }, 15, true, 1, false),
+    false
+  );
+
+  let progress = 0;
+  let arrested = false;
+  for (let i = 0; i < 25; i++) {
+    const step = stepArrestMeter(progress, 2.0, 0.5, false, 2, 0.1);
+    progress = step.progress;
+    arrested = step.arrested;
+    if (arrested) break;
+  }
+  assert.equal(arrested, true);
+  assert.equal(progress, 1);
+});
+
+test('Turkish apartment blocks and streets carry authentic local names', () => {
+  const aptNames = BUILDINGS.filter((b) => b.kind === 'house').map((b) => b.label);
+  assert.ok(aptNames.includes('HAKAN APT.'));
+  assert.ok(aptNames.includes('DENİZ APT.'));
+  assert.ok(aptNames.includes('VOLKAN APT.'));
+  assert.equal(getStreetName(20, 15), 'Volkan Caddesi');
+  assert.equal(getStreetName(82, 15), 'Hakan Sokak');
+  assert.equal(getStreetName(50, 0), 'Atatürk Caddesi');
+});
+
+test('traffic signs sit safely off asphalt roads and outside buildings, and road speed limits match districts', () => {
+  assert.ok(TRAFFIC_SIGNS.length >= 20);
+  for (const sign of TRAFFIC_SIGNS) {
+    assert.equal(
+      isPointOnAsphaltRoad(sign.x, sign.z, -0.1),
+      false,
+      `Traffic sign ${sign.id} overlaps asphalt road`
+    );
+    const col = resolveCircleBuildingCollisions({ x: sign.x, z: sign.z }, 0.35, BUILDINGS);
+    assert.equal(col.collided, false, `Traffic sign ${sign.id} overlaps building`);
+  }
+
+  assert.equal(getRoadSpeedLimitKmh(50, 0), 50);
+  assert.equal(getRoadSpeedLimitKmh(50, -60), 30);
+  assert.equal(getRoadSpeedLimitKmh(50, -120), 70);
+  assert.equal(getRoadSpeedLimitKmh(82, 20), 30);
+});
+
+test('AI braking stops vehicle cleanly at 0 without reversing into following cars', () => {
+  const spec = VEHICLE_SPECS.sahin;
+  let state = {
+    x: 20,
+    z: 10,
+    yaw: 0,
+    vx: 0,
+    vz: 12,
+    speed: 12,
+    steerAngle: 0,
+    hp: spec.maxHp,
+    maxHp: spec.maxHp,
+  };
+
+  for (let i = 0; i < 40; i++) {
+    const res = stepVehiclePhysics(state, spec, { throttle: 0, brake: true, steer: 0, handbrake: false }, 0.05);
+    state = res.next;
+  }
+  assert.equal(state.speed, 0);
+  assert.ok(Math.hypot(state.vx, state.vz) < 0.01);
+});
+
+test('expanded 2km city includes authentic Antakya neighborhoods, modern towers, chain markets, butcher showcase & player home', () => {
+  assert.ok(BUILDINGS.filter((b) => b.kind === 'modern_tower' || b.kind === 'modern_plaza').length >= 40);
+
+  for (const id of ['ahmet_bakkal', 'mehmet_manav', 'ali_kasabi', 'bim_market', 'sok_market', 'a101_market', 'migros_market', 'kadir_evi']) {
+    const shop = ENTERABLE_SHOPS.find((s) => s.id === id);
+    assert.ok(shop, `Missing shop ${id}`);
+    const doorZ = shop.facing === 'south' ? shop.z + shop.d * 0.5 : shop.z - shop.d * 0.5;
+    assert.equal(resolveCircleBuildingCollisions({ x: shop.x, z: doorZ }, 0.5, BUILDINGS).collided, false, `Door blocked for ${id}`);
+    assert.equal(resolveCircleBuildingCollisions({ x: shop.x, z: shop.z }, 0.5, BUILDINGS).collided, false, `Interior blocked for ${id}`);
+  }
+
+  assert.ok(SHOP_CATALOG.bakkal.some((p) => p.brand === 'Sarıyer'));
+  assert.ok(SHOP_CATALOG.bim.length >= 5);
+  assert.ok(SHOP_CATALOG.sok.length >= 4);
+  assert.ok(SHOP_CATALOG.a101.length >= 4);
+  assert.ok(SHOP_CATALOG.migros.length >= 5);
+  assert.ok(SHOP_CATALOG.kasap.length >= 3);
+
+  assert.equal(getDistrictName(-700, 0), 'Kurtuluş & Saraykent');
+  assert.equal(getDistrictName(-300, -300), 'Aksaray Mahallesi');
+  assert.equal(getDistrictName(200, 0), 'Kışlasaray Mahallesi');
+  assert.equal(getDistrictName(360, 0), 'Akasya & Esentepe Mahallesi');
+});
+
+test('24-hour day/night profile scales traffic and crowd density cleanly between quiet night and evening rush hour', () => {
+  const night = getTimeOfDayProfile(3 * 60);
+  assert.equal(night.isNight, true);
+  assert.ok(night.trafficRatio < 0.35);
+  assert.ok(night.crowdRatio < 0.35);
+
+  const noon = getTimeOfDayProfile(13 * 60);
+  assert.equal(noon.isNight, false);
+  assert.ok(noon.daylight > 0.9);
+
+  const rush = getTimeOfDayProfile(17 * 60 + 30);
+  assert.equal(rush.trafficRatio, 1.0);
+  assert.equal(rush.crowdRatio, 1.0);
+  assert.equal(rush.phaseLabel, 'İş Çıkışı Trafiği');
+});
+
+test('evaluateForwardVehicleSensor smoothly brakes before lead vehicles, pedestrians, and red signals', () => {
+  const ego = { x: 22.65, z: 20, yaw: 0, speed: 12, activeInTraffic: true };
+  const closeLead = { x: 22.65, z: 24.8, yaw: 0, speed: 4, activeInTraffic: true };
+  const closeRes = evaluateForwardVehicleSensor({
+    ego,
+    maxCruiseMps: 14,
+    isPatrol: true,
+    vehicles: [ego, closeLead],
+    pedestrians: [],
+    signals: { ns: 'green', ew: 'red' },
+    yawErr: 0,
+  });
+  assert.equal(closeRes.shouldBrake, true);
+  assert.equal(closeRes.targetSpeedMps, 0);
+  assert.equal(closeRes.hazardReason, 'vehicle');
+
+  const midLead = { x: 22.65, z: 31.5, yaw: 0, speed: 5, activeInTraffic: true };
+  const midRes = evaluateForwardVehicleSensor({
+    ego,
+    maxCruiseMps: 14,
+    isPatrol: true,
+    vehicles: [ego, midLead],
+    pedestrians: [],
+    signals: { ns: 'green', ew: 'red' },
+    yawErr: 0,
+  });
+  assert.ok(midRes.targetSpeedMps > 0 && midRes.targetSpeedMps < 14);
+  assert.equal(midRes.hazardReason, 'vehicle');
+
+  const signalEgo = { x: 17.35, z: -10.0, yaw: 0, speed: 10, activeInTraffic: true };
+  const sigRes = evaluateForwardVehicleSensor({
+    ego: signalEgo,
+    maxCruiseMps: 14,
+    isPatrol: true,
+    vehicles: [signalEgo],
+    pedestrians: [],
+    signals: { ns: 'red', ew: 'green' },
+    yawErr: 0,
+  });
+  assert.equal(sigRes.shouldBrake, true);
+  assert.equal(sigRes.targetSpeedMps, 0);
+  assert.equal(sigRes.hazardReason, 'signal');
+
+  const pedRes = evaluateForwardVehicleSensor({
+    ego,
+    maxCruiseMps: 14,
+    isPatrol: true,
+    vehicles: [ego],
+    pedestrians: [{ x: 22.8, z: 25.0 }],
+    signals: { ns: 'green', ew: 'red' },
+    yawErr: 0,
+  });
+  assert.equal(pedRes.shouldBrake, true);
+  assert.equal(pedRes.targetSpeedMps, 0);
+  assert.equal(pedRes.hazardReason, 'pedestrian');
+});
+
+test('clampPedestrianToSidewalk keeps pedestrians off asphalt roads and river channel', () => {
+  const onRoad = clampPedestrianToSidewalk(42, 2.1, 0.5);
+  assert.equal(onRoad.corrected, true);
+  assert.equal(isPointOnAsphaltRoad(onRoad.x, onRoad.z, 0), false);
+  assert.ok(onRoad.z >= 6.45);
+
+  const inRiver = clampPedestrianToSidewalk(-6, 30, 0.5);
+  assert.equal(inRiver.corrected, true);
+  assert.equal(isInRiverChannel(inRiver.x, inRiver.z), false);
+});
+
+test('sidewalk trees, park benches, gazebos and trash bins stay off roads/interiors and provide solid colliders', () => {
+  assert.ok(PARK_BENCHES.length >= 20);
+  assert.ok(WOODEN_GAZEBOS.length >= 10);
+  assert.ok(TRASH_BINS.length >= 10);
+  assert.ok(PARK_TREES.length >= 100);
+  assert.ok(STATIC_PROP_COLLIDERS.length >= 150);
+
+  for (const bench of PARK_BENCHES) {
+    assert.equal(isPointOnAsphaltRoad(bench.x, bench.z, -0.5), false, `Bench ${bench.id} overlaps road`);
+    assert.equal(isInRiverChannel(bench.x, bench.z), false);
+    assert.ok(Math.hypot(bench.x - PLAYER_SPAWN.x, bench.z - PLAYER_SPAWN.z) >= 4.0);
+  }
+  for (const gazebo of WOODEN_GAZEBOS) {
+    assert.equal(isPointOnAsphaltRoad(gazebo.x, gazebo.z, -1.5), false, `Gazebo ${gazebo.id} overlaps road`);
+    assert.equal(isInRiverChannel(gazebo.x, gazebo.z), false);
+  }
+  for (const bin of TRASH_BINS) {
+    assert.equal(isPointOnAsphaltRoad(bin.x, bin.z, -0.3), false, `Trash bin ${bin.id} overlaps road`);
+  }
+  for (const tree of PARK_TREES) {
+    assert.equal(isPointOnAsphaltRoad(tree.x, tree.z, -0.5), false, `Tree overlaps road at ${tree.x},${tree.z}`);
+    assert.equal(isInRiverChannel(tree.x, tree.z), false);
+  }
+
+  const sampleBench = PARK_BENCHES[0];
+  const benchHit = resolveCircleBuildingCollisions({ x: sampleBench.x, z: sampleBench.z }, 0.6);
+  assert.equal(benchHit.collided, true);
+
+  const sampleBin = TRASH_BINS[0];
+  const binHit = resolveCircleBuildingCollisions({ x: sampleBin.x, z: sampleBin.z }, 0.5);
+  assert.equal(binHit.collided, true);
+});
+
+test('phone fast travel points cover BİM, A101, ŞOK, Migros and main streets safely on sidewalks', () => {
+  const ids = FAST_TRAVEL_POINTS.map((p) => p.id);
+  for (const requiredId of ['bim_onu', 'a101_onu', 'sok_onu', 'migros_onu', 'ataturk_cd', 'cumhuriyet_blv', 'harbiye_cd']) {
+    assert.ok(ids.includes(requiredId), `Missing fast travel point ${requiredId}`);
+  }
+
+  const streets = FAST_TRAVEL_POINTS.filter((p) => p.category === 'street');
+  assert.ok(streets.length >= 4);
+
+  for (const pt of FAST_TRAVEL_POINTS) {
+    assert.equal(isInRiverChannel(pt.x, pt.z), false, `Fast travel ${pt.id} lands in river`);
+    assert.equal(
+      isPointOnAsphaltRoad(pt.x, pt.z, 0),
+      false,
+      `Fast travel ${pt.id} (${pt.x}, ${pt.z}) sits on asphalt road`
+    );
+    const col = resolveCircleBuildingCollisions({ x: pt.x, z: pt.z }, 0.5);
+    assert.equal(col.collided, false, `Fast travel ${pt.id} (${pt.x}, ${pt.z}) collides with building/prop`);
+    const clamped = clampPedestrianToSidewalk(pt.x, pt.z, 0.52);
+    assert.equal(isPointOnAsphaltRoad(clamped.x, clamped.z, 0), false);
+    assert.equal(getGroundHeight(clamped.x, clamped.z) >= 0, true);
+  }
+});
+
+test('interior shop furniture colliders block counters, gondolas, fridges and beds while keeping aisles & doors passable', () => {
+  // 1. BİM Market (x=-64, z=44, w=16, d=11, facing=south): center aisle clear, left gondola (-2.4) & kasa desk block clipping
+  const bim = ENTERABLE_SHOPS.find((s) => s.id === 'bim_market')!;
+  assert.equal(resolveCircleBuildingCollisions({ x: bim.x, z: bim.z }, 0.55).collided, false);
+  assert.equal(resolveCircleBuildingCollisions({ x: bim.x - 2.4, z: bim.z - 0.3 }, 0.55).collided, true);
+  assert.equal(resolveCircleBuildingCollisions({ x: bim.x + 8 - 2.6, z: bim.z + 5.5 - 2.1 }, 0.55).collided, true);
+
+  // 2. Ali Kasabı (x=70.5, z=-14.5, w=9, d=9, facing=south): window meat showcase & main counter block clipping
+  const kasap = ENTERABLE_SHOPS.find((s) => s.id === 'ali_kasabi')!;
+  assert.equal(resolveCircleBuildingCollisions({ x: kasap.x - 2.8, z: kasap.z + 4.5 - 1.55 }, 0.5).collided, true);
+  assert.equal(resolveCircleBuildingCollisions({ x: kasap.x + 1.2, z: kasap.z - (4.5 - 2.3) }, 0.5).collided, true);
+
+  // 3. Mert'in Evi (x=106, z=44, w=14, d=12, facing=south): sofa, bed and TV stand block clipping while floor height = 0.12
+  const home = ENTERABLE_SHOPS.find((s) => s.id === 'kadir_evi')!;
+  assert.equal(home.name, 'Mert’in Evi');
+  assert.equal(getGroundHeight(home.x, home.z), 0.12);
+  assert.equal(resolveCircleBuildingCollisions({ x: home.x - 2.4, z: home.z + 1.8 }, 0.5).collided, true);
+  assert.equal(resolveCircleBuildingCollisions({ x: home.x + 7 - 2.3, z: home.z - 6 + 2.5 }, 0.5).collided, true);
+});
+
+test('central scene-based audio & music system maps all 11 uploaded assets, supports intermittent regional interludes, and silences music during speech', () => {
+  const allPaths = [
+    ...Object.values(REGIONAL_MUSIC_TRACKS).map((t) => t.src),
+    ...Object.values(SCENE_VOICE_CUES).map((v) => v.src),
+  ];
+  assert.equal(allPaths.length, 11);
+
+  for (const webPath of allPaths) {
+    const diskPath = path.join(process.cwd(), 'public', webPath.replace(/^\/+/, ''));
+    assert.equal(fs.existsSync(diskPath), true, `Missing uploaded audio file on disk: ${diskPath}`);
+  }
+
+  assert.equal(getMusicTrackForDistrict('Köprübaşı Meydanı'), 'ayse_antakya');
+  assert.equal(getMusicTrackForDistrict('Kemalpaşa · Tarihi Uzun Çarşı'), 'ayse_antakya');
+  assert.equal(getMusicTrackForDistrict('Harbiye & Defne'), 'gel_canim');
+  assert.equal(getMusicTrackForDistrict('Kurtuluş & Saraykent'), 'gel_canim');
+
+  const audio = new HatayAudioEngine();
+  assert.equal(audio.getCurrentMusicLabel(), DEFAULT_GAME_MUSIC_LABEL);
+
+  const origAudio = (globalThis as Record<string, unknown>).Audio;
+  const createdAudio: MockAudio[] = [];
+  class MockAudio {
+    public src: string;
+    public loop = false;
+    public preload = 'auto';
+    public volume = 1;
+    public currentTime = 0;
+    public paused = true;
+    public onended: (() => void) | null = null;
+    public onerror: (() => void) | null = null;
+    constructor(src = '') {
+      this.src = src;
+      createdAudio.push(this);
+    }
+    addEventListener() {}
+    play() {
+      this.paused = false;
+      return Promise.resolve();
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+  (globalThis as Record<string, unknown>).Audio = MockAudio;
+
+  try {
+    const regionRes = audio.setRegionalMusicForDistrict('Harbiye & Defne', 15, true);
+    assert.equal(regionRes.startedInterlude, true);
+    assert.ok(regionRes.label.includes('Yusuf Johar'));
+    assert.equal(audio.isRegionalInterludeActive(), true);
+
+    const musicAudio = createdAudio.find((a) => a.src.includes('.m4a'))!;
+    assert.ok(musicAudio);
+    assert.equal(musicAudio.paused, false);
+
+    // Advance one frame so regional track ramps up before speech begins
+    audio.updateLoops(0.2, false, 0, 0, 15.2);
+
+    // When a voiceover starts, music is silenced/paused immediately
+    const subtitles: string[] = [];
+    const first = audio.triggerVoiceCue('hatice_abla_sohbet', 16, (line) => subtitles.push(line));
+    assert.equal(first, true);
+    assert.ok(subtitles[0].includes('Hatice ablacığım'));
+    assert.equal(audio.isVoiceBlockingMusic(), true);
+    assert.equal(musicAudio.paused, true);
+    assert.equal(musicAudio.volume, 0);
+
+    const historicOk = audio.triggerVoiceCue('antakya_tarihi_guzellik', 20, (line) => subtitles.push(line));
+    assert.equal(historicOk, true);
+
+    const greetingOk = audio.triggerVoiceCue('nasilsin_mert', 22, (line) => subtitles.push(line));
+    assert.equal(greetingOk, true);
+
+    // Cooldown prevents spamming right after
+    const second = audio.triggerVoiceCue('hatice_abla_sohbet', 18, (line) => subtitles.push(line));
+    assert.equal(second, false);
+
+    // End all 3 queued voice clips in order
+    for (let i = 0; i < 3; i++) {
+      const playingVoice = createdAudio.find((a) => a.src.includes('.wav') && !a.paused);
+      if (playingVoice?.onended) {
+        playingVoice.paused = true;
+        playingVoice.onended();
+      }
+    }
+    assert.ok(subtitles[1].includes('tarihi güzelliğini'));
+    assert.equal(subtitles[2], 'Hıh, nasılsın Mert?');
+
+    // Advance updateLoops past the 0.3s post-speech tail -> music resumes cleanly!
+    for (let i = 0; i < 4; i++) {
+      audio.updateLoops(0.25, false, 0, 0, 23 + i * 0.25);
+    }
+    assert.equal(audio.isVoiceBlockingMusic(), false);
+    assert.equal(musicAudio.paused, false);
+    assert.ok(musicAudio.volume > 0);
+
+    // Advance past regional interlude duration -> reverts seamlessly to the game's own soundtrack
+    for (let i = 0; i < REGIONAL_INTERLUDE_DURATION_SEC + 2; i++) {
+      audio.updateLoops(1.0, false, 0, 0, 25 + i);
+    }
+    assert.equal(audio.isRegionalInterludeActive(), false);
+    assert.equal(audio.getCurrentMusicLabel(), DEFAULT_GAME_MUSIC_LABEL);
+  } finally {
+    audio.dispose();
+    if (origAudio === undefined) {
+      delete (globalThis as Record<string, unknown>).Audio;
+    } else {
+      (globalThis as Record<string, unknown>).Audio = origAudio;
+    }
+  }
+});
+
+test('external Drive building slots avoid roads/river and registerDynamicBuildingCollider enforces solid AABB bounds', () => {
+  assert.ok(EXTERNAL_BUILDING_SLOTS.length >= 12);
+  for (const slot of EXTERNAL_BUILDING_SLOTS) {
+    assert.equal(isInRiverChannel(slot.x, slot.z), false, `External slot ${slot.id} in river`);
+    assert.equal(isPointOnAsphaltRoad(slot.x, slot.z, 0), false, `External slot ${slot.id} on road`);
+  }
+
+  const testBldg = {
+    id: 'test_dyn_drive_bldg',
+    x: 420,
+    z: 420,
+    w: 12,
+    d: 10,
+    h: 14,
+    kind: 'house' as const,
+    color: 0xffffff,
+    roofColor: 0x333333,
+    visualOnly: true,
+  };
+  registerDynamicBuildingCollider(testBldg);
+  const col = resolveCircleBuildingCollisions({ x: 420.5, z: 420.5 }, 0.6);
+  assert.equal(col.collided, true);
+  const edgeClear = Math.max(Math.abs(col.x - testBldg.x) - testBldg.w * 0.5, Math.abs(col.z - testBldg.z) - testBldg.d * 0.5);
+  assert.ok(edgeClear >= 0.59, `Expected dynamic building pushout >= 0.59, got ${edgeClear}`);
+});
+
+test('distinct mosques have minarets, abdesthane & WC colliders, open doorway, and praying worshipper spots', () => {
+  assert.equal(MOSQUES.length, 3);
+  const styles = new Set(MOSQUES.map((m) => m.style));
+  assert.equal(styles.size, 3);
+
+  for (const m of MOSQUES) {
+    assert.ok(m.minarets.length >= 1, `Mosque ${m.id} missing minaret`);
+    assert.ok(m.prayerSpots.length >= 4, `Mosque ${m.id} missing prayer spots`);
+
+    // Prayer hall interior and front entrance must be walkable
+    const doorZ = m.facing === 'south' ? m.z + m.d * 0.5 : m.z - m.d * 0.5;
+    assert.equal(
+      resolveCircleBuildingCollisions({ x: m.x, z: doorZ }, 0.55, BUILDINGS).collided,
+      false,
+      `Mosque ${m.id} doorway blocked`
+    );
+    assert.equal(
+      resolveCircleBuildingCollisions({ x: m.x, z: m.z }, 0.55, BUILDINGS).collided,
+      false,
+      `Mosque ${m.id} interior blocked`
+    );
+
+    // Abdesthane & WC annexes have solid perimeter colliders
+    const abdestCol = resolveCircleBuildingCollisions(
+      { x: m.x + m.abdesthaneOffset.x, z: m.z + m.abdesthaneOffset.z },
+      0.5,
+      BUILDINGS
+    );
+    assert.equal(abdestCol.collided, true, `Mosque ${m.id} abdesthane should have solid colliders`);
+
+    const wcCenterCol = resolveCircleBuildingCollisions(
+      { x: m.x + m.tuvaletOffset.x, z: m.z + m.tuvaletOffset.z },
+      0.5,
+      BUILDINGS
+    );
+    assert.equal(wcCenterCol.collided, false, `Mosque ${m.id} WC interior should be walk-in`);
+
+    const frontDir = m.facing === 'south' ? 1 : -1;
+    const wcWallCol = resolveCircleBuildingCollisions(
+      { x: m.x + m.tuvaletOffset.x, z: m.z + m.tuvaletOffset.z + frontDir * 1.9 },
+      0.5,
+      BUILDINGS
+    );
+    assert.equal(wcWallCol.collided, true, `Mosque ${m.id} WC back wall should block`);
+  }
+});
+
+test('Köprübaşı Atatürk Monument roundabout and Honda Kavşağı provide solid island collision and outer circular asphalt', () => {
+  assert.equal(ROUNDABOUTS.length, 2);
+  const kopru = ROUNDABOUTS.find((r) => r.id === 'koprubasi_ataturk_kavsak')!;
+  const honda = ROUNDABOUTS.find((r) => r.id === 'honda_kavsagi')!;
+  assert.ok(kopru);
+  assert.ok(honda);
+  assert.equal(kopru.x, 20);
+  assert.equal(kopru.z, 0);
+  assert.equal(honda.x, 240);
+  assert.equal(honda.z, 0);
+
+  // Island center collides & pushes out cleanly beyond islandRadius
+  for (const rb of ROUNDABOUTS) {
+    const hit = resolveCircleBuildingCollisions({ x: rb.x + 0.4, z: rb.z }, 0.6, BUILDINGS);
+    assert.equal(hit.collided, true);
+    assert.ok(Math.hypot(hit.x - rb.x, hit.z - rb.z) >= rb.islandRadius + 0.55);
+
+    // Circular road lane outside islandRadius is drivable asphalt
+    assert.equal(isPointOnAsphaltRoad(rb.x + rb.islandRadius + 2.2, rb.z, 0), true);
+  }
+});
+
+test('overpasses and dal-çık underpasses support multi-level elevations, retaining walls, and vertical traffic separation', () => {
+  assert.equal(OVERPASSES.length, 3);
+  assert.equal(UNDERPASSES.length, 3);
+
+  const op = OVERPASSES[0]; // armutlu_otogar_ustgecit along z=0, crossCoord=-92, elevation=+5.4
+  const opMid = (op.flatMin + op.flatMax) * 0.5;
+  assert.equal(getSurfaceHeightAt(opMid, op.coord, 4.5), 5.4);
+  assert.equal(getSurfaceHeightAt(opMid, op.coord, 0), 0);
+
+  const up = UNDERPASSES[0]; // kislasaray_ataturk_altgecit along z=0, crossCoord=138, elevation=-4.2
+  const upMid = (up.flatMin + up.flatMax) * 0.5;
+  assert.equal(getSurfaceHeightAt(upMid, up.coord, -3.5), -4.2);
+  assert.equal(getSurfaceHeightAt(upMid, up.coord, 0), 0);
+
+  // Retaining wall keeps underground vehicle inside tunnel corridor
+  const wallHit = resolveGradePassSideWalls(upMid, up.coord + up.halfWidth + 0.8, -4.2, 0.95);
+  assert.equal(wallHit.collided, true);
+  assert.ok(Math.abs(wallHit.z - up.coord) <= up.halfWidth - 0.9);
+
+  // Vertically separated cars (overpass +5.4 vs surface 0) do NOT collide or trigger braking sensor
+  const upperCar = { x: opMid, y: 5.4, z: 0, yaw: Math.PI / 2, vx: 12, vz: 0, speed: 12, length: 4.3, width: 1.9, activeInTraffic: true };
+  const lowerCar = { x: opMid, y: 0, z: 0, yaw: 0, vx: 0, vz: 10, speed: 10, length: 4.3, width: 1.9, activeInTraffic: true };
+  const events = resolveVehiclePairCollisions([upperCar, lowerCar]);
+  assert.equal(events.length, 0);
+
+  const sensor = evaluateForwardVehicleSensor({
+    ego: upperCar,
+    maxCruiseMps: 14,
+    isPatrol: true,
+    vehicles: [upperCar, lowerCar],
+    pedestrians: [],
+    signals: { ns: 'red', ew: 'red' },
+    yawErr: 0,
+  });
+  assert.equal(sensor.shouldBrake, false);
+  assert.equal(sensor.hazardReason, 'none');
+});
+
+test('proximity mosque ezan ramps up inside mosque radius and cuts off immediately when moving away', () => {
+  const audio = new HatayAudioEngine();
+  const origAudio = (globalThis as Record<string, unknown>).Audio;
+  class MockAdhanAudio {
+    public src: string;
+    public loop = false;
+    public preload = 'auto';
+    public volume = 0;
+    public paused = true;
+    public onended: (() => void) | null = null;
+    public onerror: (() => void) | null = null;
+    constructor(src = '') {
+      this.src = src;
+    }
+    addEventListener() {}
+    play() {
+      this.paused = false;
+      return Promise.resolve();
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+  (globalThis as Record<string, unknown>).Audio = MockAdhanAudio;
+
+  try {
+    // Approach within 18m of mosque -> ezan fades in smoothly
+    for (let i = 0; i < 10; i++) {
+      audio.updateMosqueAdhan(18, true, 0.25);
+    }
+    assert.ok(audio.getMosqueAdhanLevel() > 0.5);
+
+    // Move beyond MOSQUE_ADHAN_RADIUS -> ezan fades out and stops cleanly
+    for (let i = 0; i < 15; i++) {
+      audio.updateMosqueAdhan(MOSQUE_ADHAN_RADIUS + 20, true, 0.25);
+    }
+    assert.equal(audio.getMosqueAdhanLevel(), 0);
+  } finally {
+    audio.dispose();
+    if (origAudio === undefined) {
+      delete (globalThis as Record<string, unknown>).Audio;
+    } else {
+      (globalThis as Record<string, unknown>).Audio = origAudio;
+    }
+  }
+});
+
+test('multi-pass building collision resolves overlapping interior corners without wall tunneling', () => {
+  const b1 = {
+    id: 'corner_test_a',
+    x: 610,
+    z: 600,
+    w: 6,
+    d: 2,
+    h: 4,
+    kind: 'wall' as const,
+    color: 0xffffff,
+    roofColor: 0x333333,
+  };
+  const b2 = {
+    id: 'corner_test_b',
+    x: 607,
+    z: 603,
+    w: 2,
+    d: 6,
+    h: 4,
+    kind: 'wall' as const,
+    color: 0xffffff,
+    roofColor: 0x333333,
+  };
+  const list = [b1, b2];
+  const res = resolveCircleBuildingCollisions({ x: 607.6, z: 600.6 }, 0.55, list);
+  assert.equal(res.collided, true);
+  // Second verification pass ensures resolved point is pushed cleanly outside both intersecting walls
+  const recheck = resolveCircleBuildingCollisions({ x: res.x, z: res.z }, 0.54, list);
+  assert.equal(recheck.collided, false);
+});
+
+
+
+
