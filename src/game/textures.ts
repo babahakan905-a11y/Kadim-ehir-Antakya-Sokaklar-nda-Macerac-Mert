@@ -281,7 +281,7 @@ export function createStoneWallTexture(anisotropy: number, baseHex = '#dfc9ae'):
 }
 
 export function createCarLiveryTexture(
-  kind: 'sahin' | 'taksi' | 'dolmus' | 'turbo' | 'polis' | 'trafik_polisi',
+  kind: 'sahin' | 'taksi' | 'dolmus' | 'turbo' | 'polis' | 'trafik_polisi' | 'ambulans' | 'itfaiye',
   anisotropy: number
 ): THREE.CanvasTexture {
   const [c, ctx] = createCanvas(512, 512);
@@ -414,6 +414,49 @@ export function createCarLiveryTexture(
     ctx.textBaseline = 'middle';
     ctx.fillText('TRAFİK', 0, 0);
     ctx.restore();
+  } else if (kind === 'ambulans') {
+    // 112 Acil Ambulans top wrap: crisp white roof with Red Crescent + 112
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, 512, 256);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(360, 0, 22, 256);
+    ctx.fillStyle = '#1e3a8a';
+    ctx.fillRect(382, 0, 10, 256);
+    // Red crescent on roof
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath();
+    ctx.arc(225, 128, 38, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.arc(213, 128, 30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.save();
+    ctx.translate(432, 128);
+    ctx.rotate(Math.PI / 2);
+    ctx.fillStyle = '#dc2626';
+    ctx.font = '900 30px "Arial Black", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('112 ACİL', 0, 0);
+    ctx.restore();
+  } else if (kind === 'itfaiye') {
+    // 110 İtfaiye top wrap: crimson red + bright neon yellow roof trim
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(0, 0, 512, 256);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(0, 98, 512, 60);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(360, 0, 24, 256);
+    ctx.save();
+    ctx.translate(220, 128);
+    ctx.rotate(Math.PI / 2);
+    ctx.fillStyle = '#7f1d1d';
+    ctx.font = '900 28px "Arial Black", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('İTFAİYE 110', 0, 0);
+    ctx.restore();
   } else {
     // Polis 155 top wrap: deep navy hood/trunk + white roof with 155 callsign
     ctx.fillStyle = '#1e3a8a';
@@ -461,6 +504,16 @@ export function createCarLiveryTexture(
     sideGrad.addColorStop(0.45, '#e0f2fe');
     sideGrad.addColorStop(0.47, '#0369a1');
     sideGrad.addColorStop(1, '#0c4a6e');
+  } else if (kind === 'ambulans') {
+    sideGrad.addColorStop(0, '#ffffff');
+    sideGrad.addColorStop(0.48, '#f1f5f9');
+    sideGrad.addColorStop(0.5, '#dc2626');
+    sideGrad.addColorStop(0.65, '#b91c1c');
+    sideGrad.addColorStop(1, '#e2e8f0');
+  } else if (kind === 'itfaiye') {
+    sideGrad.addColorStop(0, '#ef4444');
+    sideGrad.addColorStop(0.5, '#b91c1c');
+    sideGrad.addColorStop(1, '#7f1d1d');
   } else {
     sideGrad.addColorStop(0, '#f8fafc');
     sideGrad.addColorStop(0.45, '#e2e8f0');
@@ -542,6 +595,22 @@ export function createCarLiveryTexture(
     ctx.font = '900 26px "Arial Black", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('TRAFİK POLİSİ', 256, 444);
+  } else if (kind === 'ambulans') {
+    ctx.fillStyle = '#1e3a8a';
+    ctx.fillRect(0, 362, 512, 12);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 30px "Arial Black", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('AMBULANS 112', 256, 412);
+  } else if (kind === 'itfaiye') {
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(0, 368, 512, 14);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 382, 512, 10);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 28px "Arial Black", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('HATAY İTFAİYESİ · 110', 256, 444);
   }
 
   // Side door seam lines, handles & sporty skirt trim
@@ -1901,6 +1970,87 @@ export function createFacilitySignTexture(
   tex.needsUpdate = true;
   return tex;
 }
+
+export function createKuyumcuShowcaseTexture(anisotropy: number): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(256, 128);
+  const bg = ctx.createLinearGradient(0, 0, 0, 128);
+  bg.addColorStop(0, '#2c1810');
+  bg.addColorStop(0.65, '#451a03');
+  bg.addColorStop(1, '#78350f');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 256, 128);
+
+  // Velvet gold jewelry display stands & glowing gold necklaces/bracelets
+  ctx.fillStyle = '#1e1b4b';
+  ctx.fillRect(16, 74, 224, 38);
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(10, 10, 236, 108);
+
+  const goldColors = ['#fde047', '#facc15', '#f59e0b'];
+  for (let i = 0; i < 6; i++) {
+    const gx = 36 + i * 36;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(gx - 12, 42, 24, 36);
+    ctx.strokeStyle = goldColors[i % goldColors.length];
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(gx, 56, 8, 0, Math.PI, false);
+    ctx.stroke();
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(gx, 88, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#fef08a';
+  ctx.font = 'bold 14px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('22 AYAR BİLEZİK · KUYUMCU', 128, 28);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createTelefoncuShowcaseTexture(anisotropy: number): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(256, 128);
+  const bg = ctx.createLinearGradient(0, 0, 256, 128);
+  bg.addColorStop(0, '#0f172a');
+  bg.addColorStop(1, '#0c4a6e');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 256, 128);
+
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(8, 8, 240, 112);
+
+  // Smartphone displays in vitrine
+  const screenColors = ['#38bdf8', '#22d3ee', '#818cf8', '#34d399', '#f472b6'];
+  for (let i = 0; i < 5; i++) {
+    const px = 26 + i * 44;
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(px, 42, 28, 52);
+    ctx.fillStyle = screenColors[i];
+    ctx.fillRect(px + 3, 47, 22, 40);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(px + 6, 54, 16, 4);
+  }
+
+  ctx.fillStyle = '#e0f2fe';
+  ctx.font = '900 14px Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('AKILLI TELEFON · TAMİR · HAT', 128, 27);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 
 
 

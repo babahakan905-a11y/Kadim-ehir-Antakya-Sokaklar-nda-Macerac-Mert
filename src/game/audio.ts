@@ -37,7 +37,9 @@ export interface VoiceCueDef {
 export const DEFAULT_GAME_MUSIC_LABEL = 'Antakya Sokakları · Oyun Müziği';
 export const REGIONAL_INTERLUDE_DURATION_SEC = 20;
 export const REGIONAL_INTERLUDE_COOLDOWN_SEC = 44;
-export const MOSQUE_ADHAN_RADIUS = 72;
+export const MOSQUE_ADHAN_RADIUS = 78;
+export const MOSQUE_ADHAN_SRC =
+  '/assets/aistudio/Y_zy_llar_sonra_Granada__spanya_da_ezan_okunuyor..__zhEp42WA03A___4c34f3e8.m4a';
 
 export const REGIONAL_MUSIC_TRACKS: Record<RegionalMusicId, MusicTrackDef> = {
   ayse_antakya: {
@@ -188,6 +190,8 @@ export class HatayAudioEngine {
   private engineGain: GainNode | null = null;
   private sirenOsc: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
+  private sirenPhase = 0;
+  private sirenActiveStrength = 0;
   private muted = false;
   private musicEnabled = false;
   private radioStation = 1;
@@ -222,7 +226,10 @@ export class HatayAudioEngine {
   private voiceSpeakingTimer = 0;
   private voiceSilenceTail = 0;
 
-  // Proximity Mosque Ezan audio (instant resonant procedural Hicaz minaret synthesis — zero 404 delay)
+  // Proximity Mosque Ezan audio (authentic Adhan .m4a recording + WebAudio fallback)
+  private adhanAudio: HTMLAudioElement | null = null;
+  private adhanFailed = false;
+  private adhanPlayPending = false;
   private adhanGain: GainNode | null = null;
   private adhanDelay: DelayNode | null = null;
   private adhanFeedback: GainNode | null = null;
@@ -234,6 +241,8 @@ export class HatayAudioEngine {
 
   public init() {
     if (typeof window === 'undefined') return;
+    this.ensureAdhanAudio();
+    this.resumeAdhanIfPending();
     if (this.ctx) {
       if (this.ctx.state === 'suspended') {
         void this.ctx.resume();
@@ -296,6 +305,7 @@ export class HatayAudioEngine {
     this.sirenOsc.start();
 
     this.resumeActiveMusicIfUnlocked();
+    this.resumeAdhanIfPending();
   }
 
   public setMusicEnabled(enabled: boolean) {
@@ -338,12 +348,20 @@ export class HatayAudioEngine {
           deck.audio.pause();
         }
       }
+      if (this.adhanAudio) {
+        this.adhanAudio.volume = 0;
+        if (!this.adhanAudio.paused) {
+          this.adhanAudio.pause();
+        }
+      }
       this.adhanLevel = 0;
       this.adhanTargetLevel = 0;
       this.adhanWasActive = false;
+      this.adhanPlayPending = false;
       this.stopActiveVoice();
     } else {
       this.resumeActiveMusicIfUnlocked();
+      this.resumeAdhanIfPending();
     }
   }
 
@@ -355,13 +373,67 @@ export class HatayAudioEngine {
     return this.adhanLevel;
   }
 
+  public isMosqueAdhanAudioPlaying(): boolean {
+    return Boolean(this.adhanAudio && !this.adhanFailed && !this.adhanAudio.paused);
+  }
+
+  private ensureAdhanAudio(): HTMLAudioElement | null {
+    if (typeof Audio === 'undefined' || this.adhanFailed || this.failedUrls.has(MOSQUE_ADHAN_SRC)) {
+      return null;
+    }
+    if (!this.adhanAudio) {
+      try {
+        const el = new Audio(MOSQUE_ADHAN_SRC);
+        el.loop = true;
+        el.preload = 'auto';
+        el.volume = 0;
+        el.addEventListener('error', () => {
+          this.adhanFailed = true;
+          this.failedUrls.add(MOSQUE_ADHAN_SRC);
+        });
+        this.adhanAudio = el;
+      } catch {
+        this.adhanFailed = true;
+        return null;
+      }
+    }
+    return this.adhanAudio;
+  }
+
+  private tryPlayAdhanAudio() {
+    const el = this.ensureAdhanAudio();
+    if (!el || this.muted || this.adhanTargetLevel <= 0) return;
+    el.volume = Math.max(0.12, Math.min(1, this.adhanLevel * 0.94));
+    if (el.paused) {
+      this.adhanPlayPending = false;
+      try {
+        const p = el.play();
+        if (p && typeof p.catch === 'function') {
+          void p.catch(() => {
+            this.adhanPlayPending = true;
+          });
+        }
+      } catch {
+        this.adhanPlayPending = true;
+      }
+    }
+  }
+
+  private resumeAdhanIfPending() {
+    if (this.muted || this.adhanTargetLevel <= 0) return;
+    if (this.adhanPlayPending || (this.adhanWasActive && (!this.adhanAudio || this.adhanAudio.paused))) {
+      this.adhanPlayPending = false;
+      this.tryPlayAdhanAudio();
+    }
+  }
+
   public updateMosqueAdhan(nearestDistMeters: number, isPlaying: boolean, dt = 0.05) {
     const active = !this.muted && isPlaying && nearestDistMeters < MOSQUE_ADHAN_RADIUS;
     this.adhanTargetLevel = active
-      ? Math.max(0.18, Math.min(1.0, (MOSQUE_ADHAN_RADIUS - nearestDistMeters) / 48))
+      ? Math.max(0.24, Math.min(1.0, (MOSQUE_ADHAN_RADIUS - nearestDistMeters) / 48))
       : 0;
 
-    const fadeRate = active ? 5.5 : 10.5;
+    const fadeRate = active ? 6.0 : 10.5;
     this.adhanLevel += (this.adhanTargetLevel - this.adhanLevel) * Math.min(1, Math.max(0.02, dt) * fadeRate);
     if (!active && this.adhanLevel < 0.015) {
       this.adhanLevel = 0;
@@ -369,9 +441,37 @@ export class HatayAudioEngine {
 
     if (active && !this.adhanWasActive) {
       this.adhanNoteTimer = 0;
+      this.adhanPlayPending = false;
     }
     this.adhanWasActive = active;
 
+    // 1. Real Adhan .m4a audio recording (works regardless of AudioContext unlock state)
+    const adhanEl = !this.adhanFailed ? this.ensureAdhanAudio() : null;
+    if (adhanEl) {
+      if (!active) {
+        this.adhanPlayPending = false;
+        adhanEl.volume = Math.max(0, Math.min(1, this.adhanLevel * 0.94));
+        if (this.adhanLevel === 0 && !adhanEl.paused) {
+          adhanEl.pause();
+          try {
+            adhanEl.currentTime = 0;
+          } catch {
+            // Ignore seek before metadata loaded
+          }
+        }
+      } else {
+        adhanEl.volume = Math.max(0.12, Math.min(1, this.adhanLevel * 0.94));
+        if (adhanEl.paused && !this.adhanPlayPending) {
+          this.tryPlayAdhanAudio();
+        }
+      }
+      if (this.ctx && this.adhanGain) {
+        this.adhanGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
+      }
+      return;
+    }
+
+    // 2. Fallback WebAudio synth only if HTMLAudio is unavailable or failed
     if (!this.ctx || !this.adhanGain) return;
     const now = this.ctx.currentTime;
     if (!active) {
@@ -803,12 +903,20 @@ export class HatayAudioEngine {
     this.adhanLevel = 0;
     this.adhanTargetLevel = 0;
     this.adhanWasActive = false;
+    this.adhanPlayPending = false;
+    this.sirenActiveStrength = 0;
     if (this.ctx) {
       const t = this.ctx.currentTime;
       if (this.engineGain) this.engineGain.gain.setTargetAtTime(0, t, 0.05);
       if (this.sirenGain) this.sirenGain.gain.setTargetAtTime(0, t, 0.05);
       if (this.ambientGain) this.ambientGain.gain.setTargetAtTime(0, t, 0.05);
       if (this.adhanGain) this.adhanGain.gain.setTargetAtTime(0, t, 0.04);
+    }
+    if (this.adhanAudio) {
+      this.adhanAudio.volume = 0;
+      if (!this.adhanAudio.paused) {
+        this.adhanAudio.pause();
+      }
     }
     for (const deck of this.decks) {
       deck.targetVolume = 0;
@@ -914,8 +1022,8 @@ export class HatayAudioEngine {
       }
     }
 
-    // 4. Keep siren silent in peaceful exploration mode
-    if (this.sirenGain) {
+    // 4. Police / Emergency Siren gain is controlled dynamically via updateEmergencySiren()
+    if (this.sirenGain && this.sirenActiveStrength <= 0.01) {
       this.sirenGain.gain.setTargetAtTime(0, now, 0.08);
     }
 
@@ -1103,8 +1211,35 @@ export class HatayAudioEngine {
     osc.stop(now + duration + 0.02);
   }
 
+  public updateEmergencySiren(strength: number, dt: number) {
+    const clamped = Math.max(0, Math.min(1, strength));
+    this.sirenActiveStrength = clamped;
+    if (!this.ctx || !this.sirenOsc || !this.sirenGain) return;
+    const now = this.ctx.currentTime;
+    if (this.muted || this.ctx.state === 'suspended' || clamped <= 0.01) {
+      this.sirenGain.gain.setTargetAtTime(0, now, 0.08);
+      return;
+    }
+
+    this.sirenPhase = (this.sirenPhase + Math.max(0.001, dt)) % 1.04;
+    // Classic Turkish police dual-tone hi-lo ("DA-Dİ-DA-Dİ") with slight pitch glide
+    const highTone = this.sirenPhase < 0.52;
+    const targetFreq = highTone ? 915 : 645;
+    this.sirenOsc.frequency.setTargetAtTime(targetFreq, now, 0.025);
+
+    const speechDuck = this.isVoiceBlockingMusic() ? 0.3 : 1;
+    const adhanDuck = 1 - Math.min(0.65, this.adhanLevel * 0.65);
+    const targetGain = 0.095 * clamped * speechDuck * adhanDuck;
+    this.sirenGain.gain.setTargetAtTime(targetGain, now, 0.06);
+  }
+
   public dispose() {
     this.silenceLoops();
+    if (this.adhanAudio) {
+      this.adhanAudio.pause();
+      this.adhanAudio.src = '';
+      this.adhanAudio = null;
+    }
     for (const deck of this.decks) {
       if (deck.audio) {
         deck.audio.pause();

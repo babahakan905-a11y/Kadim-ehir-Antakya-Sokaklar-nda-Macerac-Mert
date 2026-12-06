@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   BRIDGES,
+  CIVIC_LANDMARKS,
   ENTERABLE_SHOPS,
   FOOD_STALLS,
   MOSQUES,
@@ -202,6 +203,28 @@ export const AntakyaRadar: React.FC<AntakyaRadarProps> = ({ hud }) => {
 
             {/* Sanayi Repair Garage Icon */}
             <circle cx={sanayiPt.x} cy={sanayiPt.y} r={5} fill="#f59e0b" stroke="#111" strokeWidth={1.5} />
+
+            {/* Off-Road Civic Landmarks, Hastane, İtfaiye, Uzun Çarşı & Hal Pazar */}
+            {CIVIC_LANDMARKS.map((lm) => {
+              const pt = toRadar(lm.x, lm.z);
+              const fill =
+                lm.kind === 'hastane'
+                  ? '#ef4444'
+                  : lm.kind === 'itfaiye'
+                  ? '#f97316'
+                  : lm.kind === 'orman'
+                  ? '#22c55e'
+                  : lm.kind === 'ptt_merkez' || lm.kind === 'ptt_sube'
+                  ? '#facc15'
+                  : lm.kind === 'uzun_carsi_pazar' || lm.kind === 'hal_pazar'
+                  ? '#a855f7'
+                  : '#38bdf8';
+              return (
+                <g key={lm.id} transform={`translate(${pt.x}, ${pt.y})`}>
+                  <rect x={-4.5} y={-4.5} width={9} height={9} rx={2} fill={fill} stroke="#111" strokeWidth={1.2} />
+                </g>
+              );
+            })}
 
             {/* Enterable Turkish Shops, Chain Supermarkets (BİM/ŞOK/A101/Migros) & Ali Kasabı */}
             {ENTERABLE_SHOPS.filter((s) => s.kind !== 'home').map((shop) => {

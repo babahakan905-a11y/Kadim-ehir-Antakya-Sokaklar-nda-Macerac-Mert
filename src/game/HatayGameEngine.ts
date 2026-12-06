@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   CAFE_SEATS,
+  EMERGENCY_PARKED_SPOTS,
   ENTERABLE_SHOPS,
   EnterableShopDef,
   EnterableShopKind,
@@ -61,11 +62,11 @@ import {
   buildHatayWorld,
   createPlayerModel,
   createVehicleModel,
+  resetModelCaches,
   setVehicleDriverMode,
 } from './models';
 import { CharacterVariant, createContactShadowTexture } from './textures';
-import { HatayAudioEngine, isVibrantInterludeDistrict } from './audio';
-import type { AssetLoadProgress } from './driveAssetLoader';
+import { HatayAudioEngine, MOSQUE_ADHAN_RADIUS, isVibrantInterludeDistrict } from './audio';
 
 // Module-scope scratch math helpers & pooled buffers (zero per-frame GC allocations)
 const _vec3A = new THREE.Vector3();
@@ -207,7 +208,6 @@ export interface HudSnapshot {
   homePos: { x: number; z: number };
   currentMusicTitle: string;
   graphicsQuality: GraphicsQuality;
-  assetProgress: AssetLoadProgress;
 }
 
 interface WorldVehicle {
@@ -230,6 +230,7 @@ interface WorldVehicle {
   hasDisembarked: boolean;
   hitFlash: number;
   activeInTraffic: boolean;
+  sirenPhaseOffset: number;
 }
 
 let cachedSoftwareGl: boolean | null = null;
@@ -464,9 +465,16 @@ export const ROAD_LANE_ROUTES: { x: number; z: number }[][] = [
     { x: -36 - LANE, z: -4 },
     { x: -36 - LANE, z: -120 + LANE },
   ]),
+  // 32-37: Outer Boulevards around Hastane, İtfaiye, Orman, Karayolları & Çekmece (zero overlap with car-free plazas)
+  makeCcwLaneLoop(360, 500, 0, 120),      // 32: İtfaiye çevresi dış bulvarlar
+  makeCwLaneLoop(-360, -240, 0, 120),     // 33: Hastane çevresi dış bulvarlar
+  makeCcwLaneLoop(500, 660, -460, -320),  // 34: Karayolları Kuzey-Doğu bulvarı
+  makeCwLaneLoop(660, 800, -120, 0),      // 35: Orman batı çevreyolu
+  makeCcwLaneLoop(-660, -500, 120, 320),  // 36: Samandağ & Çekmece bulvarı
+  makeCwLaneLoop(240, 500, -320, -210),   // 37: Kuzey Çarşı üst bulvarı
 ];
 
-// 34 Distinct Sidewalk Loops across inner & outer 2km neighborhoods (all strictly outside road asphalt & buildings)
+// 40 Distinct Sidewalk Loops across inner & outer 2.3km neighborhoods + Car-Free Uzun Çarşı, Hal Pazar & Plazas
 const SIDEWALK_LOOPS: { x: number; z: number }[][] = [
   [{ x: 28, z: -8 }, { x: 64, z: -8 }, { x: 64, z: -26 }, { x: 28, z: -26 }],        // Ahmet Bakkal / Mehmet Manav önü
   [{ x: 28, z: 10 }, { x: 56, z: 10 }, { x: 56, z: 48 }, { x: 28, z: 48 }],          // Köprübaşı / Künefe / Fırın
@@ -502,6 +510,13 @@ const SIDEWALK_LOOPS: { x: number; z: number }[][] = [
   [{ x: -351.8, z: 68.2 }, { x: -248.2, z: 68.2 }, { x: -248.2, z: 111.5 }, { x: -351.8, z: 111.5 }], // Çekmece
   [{ x: -491.8, z: -51.5 }, { x: -368.2, z: -51.5 }, { x: -368.2, z: -8.2 }, { x: -491.8, z: -8.2 }], // Turunçlu
   [{ x: 28.2, z: -451.5 }, { x: 73.8, z: -451.5 }, { x: 73.8, z: -328.2 }, { x: 28.2, z: -328.2 }],   // Odabaşı
+  // Car-free Uzun Çarşı, Hal Pazar, Civic Courtyards & Asi Nehri Kordonu pedestrian walks
+  [{ x: 266, z: -171 }, { x: 334, z: -171 }, { x: 334, z: -159 }, { x: 266, z: -159 }],               // Uzun Çarşı Yaya Arastası
+  [{ x: -332, z: -164 }, { x: -268, z: -164 }, { x: -268, z: -154 }, { x: -332, z: -154 }],           // Hatay Hal Pazar Koridoru
+  [{ x: -326, z: 71 }, { x: -286, z: 71 }, { x: -286, z: 77 }, { x: -326, z: 77 }],                   // Hastane Ön Meydanı
+  [{ x: 282, z: 71 }, { x: 322, z: 71 }, { x: 322, z: 85 }, { x: 282, z: 85 }],                       // Belediye Avlusu
+  [{ x: 278, z: -85 }, { x: 322, z: -85 }, { x: 322, z: -71 }, { x: 278, z: -71 }],                   // Tarihi Meclis Meydanı
+  [{ x: -28, z: -48 }, { x: -18, z: -48 }, { x: -18, z: 48 }, { x: -28, z: 48 }],                     // Asi Nehri Kordonu
 ];
 
 // Signalized zebra-crossing pedestrian shuttles across major avenues
@@ -563,17 +578,6 @@ export class HatayGameEngine {
   private benchOccupants = new Map<number, string>(); // benchIdx -> pedId
   private pickups: WorldPickup[] = [];
   private missionMarkers: { id: string; mesh: THREE.Mesh; x: number; z: number }[] = [];
-
-  private assetProgress: AssetLoadProgress = {
-    active: false,
-    percent: 0,
-    stageLabel: '',
-    loadedCount: 0,
-    totalCount: 5,
-    backgroundPending: false,
-    warnings: [],
-    stats: {},
-  };
   private animTick = 0;
 
   // Pooled particle ring buffer
@@ -603,6 +607,7 @@ export class HatayGameEngine {
   private arrestProgress = 0;
   private redLightCooldown = 0;
   private activeVehicle: WorldVehicle | null = null;
+  private playerEmergencyLightsOn = false;
   private activeMission: ActiveMissionState | null = null;
   private completedMissionIds = new Set<string>();
   private radioIndex = 0; // Index into RADIO_STATIONS
@@ -633,6 +638,7 @@ export class HatayGameEngine {
   private lastHistoricVoiceDistrict: string | null = null;
   private streetGreetingIndex = 0;
   private trafficQueueTimer = 0;
+  private activeAdhanMosqueId: string | null = null;
 
   // Inputs (Mobile-First Touch + Multi-touch Camera Swipe)
   private keysHeld = new Set<string>();
@@ -729,6 +735,7 @@ export class HatayGameEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl && !this.isMobileDevice,
       powerPreference: 'high-performance',
+      stencil: false,
     });
     this.renderer.setSize(width, height);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -749,7 +756,7 @@ export class HatayGameEngine {
     }
 
     const aspect = width / height;
-    this.camera = new THREE.PerspectiveCamera(this.getBaseFov(aspect), aspect, 0.7, 360);
+    this.camera = new THREE.PerspectiveCamera(this.getBaseFov(aspect), aspect, 0.7, 320);
     this.camera.position.copy(this.camCurrentPos);
 
     // 3-Point Mediterranean Lighting: Sky/Limestone Hemisphere + Key Sun/Moon + Cool Bounce Fill
@@ -761,7 +768,7 @@ export class HatayGameEngine {
     this.sunLight.castShadow = !this.isSoftwareGl;
     if (!this.isSoftwareGl) {
       this.sunLight.shadow.camera.near = 10;
-      this.sunLight.shadow.radius = 2.2;
+      this.sunLight.shadow.radius = this.isMobileDevice ? 1.4 : 2.2;
       this.sunLight.shadow.bias = -0.0004;
       this.sunLight.shadow.normalBias = 0.025;
     }
@@ -785,7 +792,7 @@ export class HatayGameEngine {
     }
 
     const maxAniso = Math.min(this.renderer.capabilities.getMaxAnisotropy(), this.isMobileDevice ? 4 : 8);
-    this.worldDyn = buildHatayWorld(this.scene, maxAniso);
+    this.worldDyn = buildHatayWorld(this.scene, maxAniso, this.isMobileDevice);
 
     // Pooled InstancedMesh particles (64 slots)
     const pGeo = new THREE.IcosahedronGeometry(0.085, 1);
@@ -824,16 +831,19 @@ export class HatayGameEngine {
 
   private populateActors() {
     this.shadowTex = createContactShadowTexture();
-    this.maxAniso = Math.min(this.renderer.capabilities.getMaxAnisotropy(), 8);
+    this.maxAniso = Math.min(
+      this.renderer.capabilities.getMaxAnisotropy(),
+      this.isMobileDevice ? 4 : 8
+    );
 
     // Protagonist "Maceracı Mert" (3D sculpted + explorer outfit & expressive face)
-    this.playerRig = createPlayerModel(this.shadowTex, 'player', this.maxAniso);
+    this.playerRig = createPlayerModel(this.shadowTex, 'player', this.maxAniso, !this.isSoftwareGl);
     this.playerRig.group.position.set(this.playerX, 0, this.playerZ);
     this.playerRig.group.rotation.y = this.playerYaw;
     this.scene.add(this.playerRig.group);
 
     // =========================================================================
-    // 136 VEHICLES DISTRIBUTED ACROSS 2 KM CITY (12 Parked + 110 Cruisers + 14 Police)
+    // VEHICLES DISTRIBUTED ACROSS 2 KM CITY (12 Parked + Cruisers + Police)
     // =========================================================================
     const parkedSpecs: { id: string; kind: VehicleSpec['kind']; x: number; z: number; yaw: number }[] = [
       { id: 'sahin_meydan', kind: 'sahin', x: 23.2, z: 11.2, yaw: Math.PI },
@@ -848,11 +858,19 @@ export class HatayGameEngine {
       { id: 'turbo_defne', kind: 'turbo', x: 74.0, z: 123.0, yaw: Math.PI / 2 },
       { id: 'dolmus_otogar', kind: 'dolmus', x: -89.0, z: -40.0, yaw: Math.PI },
       { id: 'taksi_dogu', kind: 'taksi', x: 168.0, z: -3.2, yaw: -Math.PI / 2 },
+      ...EMERGENCY_PARKED_SPOTS.map((em, idx) => ({
+        id: `parked_${em.kind}_${idx}`,
+        kind: em.kind,
+        x: em.x,
+        z: em.z,
+        yaw: em.yaw,
+      })),
     ];
 
-    for (const sp of parkedSpecs) {
+    for (let pIdx = 0; pIdx < parkedSpecs.length; pIdx++) {
+      const sp = parkedSpecs[pIdx];
       const spec = VEHICLE_SPECS[sp.kind];
-      const rig = createVehicleModel(spec, this.maxAniso, this.shadowTex, this.isSoftwareGl);
+      const rig = createVehicleModel(spec, this.maxAniso, this.shadowTex, this.isSoftwareGl, this.isMobileDevice);
       setVehicleDriverMode(rig, 'none');
       const sy = getSurfaceHeightAt(sp.x, sp.z, 0);
       rig.group.position.set(sp.x, sy, sp.z);
@@ -877,13 +895,15 @@ export class HatayGameEngine {
         hasDisembarked: false,
         hitFlash: 0,
         activeInTraffic: true,
+        sirenPhaseOffset: pIdx * 4.3,
       });
     }
 
-    // Moving Vehicles evenly spaced along 32 right-hand-lane routes across all neighborhoods
+    // Moving Vehicles evenly spaced along right-hand-lane routes across all neighborhoods
     const civKinds: VehicleSpec['kind'][] = ['sahin', 'taksi', 'dolmus', 'turbo', 'sahin', 'taksi', 'sahin'];
-    this.totalCivCruisers = this.isMobileDevice ? 60 : 96;
-    const totalMoving = this.totalCivCruisers + (this.isMobileDevice ? 10 : 14);
+    this.totalCivCruisers = this.isMobileDevice ? 52 : 104;
+    const emergencyPatrolCount = this.isMobileDevice ? 10 : 18;
+    const totalMoving = this.totalCivCruisers + emergencyPatrolCount;
     const carsPerRoute: number[] = ROAD_LANE_ROUTES.map(() => 0);
 
     for (let i = 0; i < totalMoving; i++) {
@@ -899,23 +919,33 @@ export class HatayGameEngine {
       const sz = p0.z + (p1.z - p0.z) * 0.25;
       const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
 
-      const isPoliceSlot = i >= this.totalCivCruisers;
-      const kind: VehicleSpec['kind'] = isPoliceSlot
-        ? i % 2 === 0
+      const isEmergencySlot = i >= this.totalCivCruisers;
+      const emergencyIdx = i - this.totalCivCruisers;
+      const kind: VehicleSpec['kind'] = isEmergencySlot
+        ? emergencyIdx === 1 || emergencyIdx === 7
+          ? 'ambulans'
+          : emergencyIdx === 3 || emergencyIdx === 11
+          ? 'itfaiye'
+          : emergencyIdx % 2 === 0
           ? 'polis'
           : 'trafik_polisi'
         : civKinds[(i + routeIdx) % civKinds.length];
 
+      const isPoliceSlot = kind === 'polis' || kind === 'trafik_polisi';
       const spec = VEHICLE_SPECS[kind];
-      const rig = createVehicleModel(spec, this.maxAniso, this.shadowTex, this.isSoftwareGl);
+      const rig = createVehicleModel(spec, this.maxAniso, this.shadowTex, this.isSoftwareGl, this.isMobileDevice);
       setVehicleDriverMode(rig, isPoliceSlot ? 'police' : 'civilian');
-      const sy = getSurfaceHeightAt(sx, sz, routeIdx >= 26 && routeIdx <= 28 ? 5.0 : routeIdx >= 29 ? -4.0 : 0);
+      const sy = getSurfaceHeightAt(sx, sz, routeIdx >= 26 && routeIdx <= 28 ? 5.0 : routeIdx >= 29 && routeIdx <= 31 ? -4.0 : 0);
       rig.group.position.set(sx, sy, sz);
       rig.group.rotation.y = yaw;
       this.scene.add(rig.group);
 
       this.vehicles.push({
-        id: isPoliceSlot ? `police_car_${i - this.totalCivCruisers}` : `civ_car_${i}`,
+        id: isPoliceSlot
+          ? `police_car_${emergencyIdx}`
+          : isEmergencySlot
+          ? `${kind}_patrol_${emergencyIdx}`
+          : `civ_car_${i}`,
         spec,
         rig,
         x: sx,
@@ -934,6 +964,7 @@ export class HatayGameEngine {
         hasDisembarked: false,
         hitFlash: 0,
         activeInTraffic: true,
+        sirenPhaseOffset: i * 3.7,
       });
     }
 
@@ -955,7 +986,12 @@ export class HatayGameEngine {
       crosswalkInter?: { x: number; z: number },
       benchIdx = -1
     ) => {
-      const rig = createPlayerModel(this.shadowTex, variant, this.maxAniso);
+      const rig = createPlayerModel(
+        this.shadowTex,
+        variant,
+        this.maxAniso,
+        !this.isSoftwareGl && !this.isMobileDevice
+      );
       rig.group.position.set(x, getGroundHeight(x, z), z);
       rig.group.rotation.y = yaw;
       if (socialState === 'seated_eating' || socialState === 'seated_bench') {
@@ -1248,50 +1284,50 @@ export class HatayGameEngine {
 
     if (q === 'medium') {
       dprCap = this.isMobileDevice ? 1.0 : 1.25;
-      shadowRes = 1024;
-      shadowSpan = 40;
-      shadowFar = 155;
+      shadowRes = this.isMobileDevice ? 768 : 1024;
+      shadowSpan = this.isMobileDevice ? 36 : 40;
+      shadowFar = this.isMobileDevice ? 135 : 155;
       useSoftShadow = false;
       this.fogNearBase = 48;
-      this.fogFarBase = 158;
-      this.cullShort = 165;
-      this.cullTall = 210;
-      this.cullProp = 95;
-      this.cullCar = 115;
-      this.cullPed = 88;
+      this.fogFarBase = this.isMobileDevice ? 142 : 158;
+      this.cullShort = this.isMobileDevice ? 135 : 165;
+      this.cullTall = this.isMobileDevice ? 175 : 210;
+      this.cullProp = this.isMobileDevice ? 78 : 95;
+      this.cullCar = this.isMobileDevice ? 92 : 115;
+      this.cullPed = this.isMobileDevice ? 72 : 88;
       this.envIntensityBase = 0.62;
     } else if (q === 'ultra') {
-      dprCap = this.isMobileDevice ? 1.75 : 2.5;
+      dprCap = this.isMobileDevice ? 1.25 : 2.5;
       const maxTex = this.renderer?.capabilities?.maxTextureSize || 2048;
-      shadowRes = Math.min(maxTex, this.isMobileDevice ? 2048 : 3072);
-      shadowSpan = 64;
-      shadowFar = 230;
-      useSoftShadow = true;
+      shadowRes = this.isMobileDevice ? 1024 : Math.min(maxTex, 3072);
+      shadowSpan = this.isMobileDevice ? 46 : 64;
+      shadowFar = this.isMobileDevice ? 175 : 230;
+      useSoftShadow = !this.isMobileDevice;
       this.fogNearBase = 74;
-      this.fogFarBase = 235;
-      this.cullShort = 240;
-      this.cullTall = 290;
-      this.cullProp = 155;
-      this.cullCar = 175;
-      this.cullPed = 140;
+      this.fogFarBase = this.isMobileDevice ? 195 : 235;
+      this.cullShort = this.isMobileDevice ? 180 : 240;
+      this.cullTall = this.isMobileDevice ? 235 : 290;
+      this.cullProp = this.isMobileDevice ? 115 : 155;
+      this.cullCar = this.isMobileDevice ? 135 : 175;
+      this.cullPed = this.isMobileDevice ? 108 : 140;
       this.envIntensityBase = 0.9;
     } else {
-      dprCap = this.isMobileDevice ? 1.35 : 1.75;
-      shadowRes = this.isMobileDevice ? 1536 : 2048;
-      shadowSpan = 52;
-      shadowFar = 195;
-      useSoftShadow = true;
+      dprCap = this.isMobileDevice ? 1.25 : 1.75;
+      shadowRes = this.isMobileDevice ? 1024 : 2048;
+      shadowSpan = this.isMobileDevice ? 42 : 52;
+      shadowFar = this.isMobileDevice ? 155 : 195;
+      useSoftShadow = !this.isMobileDevice;
       this.fogNearBase = 62;
-      this.fogFarBase = 195;
-      this.cullShort = 205;
-      this.cullTall = 260;
-      this.cullProp = 128;
-      this.cullCar = 148;
-      this.cullPed = 118;
+      this.fogFarBase = this.isMobileDevice ? 168 : 195;
+      this.cullShort = this.isMobileDevice ? 155 : 205;
+      this.cullTall = this.isMobileDevice ? 205 : 260;
+      this.cullProp = this.isMobileDevice ? 95 : 128;
+      this.cullCar = this.isMobileDevice ? 115 : 148;
+      this.cullPed = this.isMobileDevice ? 90 : 118;
       this.envIntensityBase = 0.8;
     }
 
-    this.qualityDprCap = this.isSoftwareGl ? 1 : dprCap;
+    this.qualityDprCap = this.isSoftwareGl ? 1 : this.isMobileDevice ? Math.min(dprCap, 1.25) : dprCap;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.qualityDprCap));
     const width = Math.max(1, this.mountEl.clientWidth || window.innerWidth);
     const height = Math.max(1, this.mountEl.clientHeight || window.innerHeight);
@@ -1322,7 +1358,8 @@ export class HatayGameEngine {
     this.camera.fov = this.getBaseFov(aspect);
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.qualityDprCap));
+    const dprLimit = this.isMobileDevice ? Math.min(this.qualityDprCap, 1.25) : this.qualityDprCap;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprLimit));
     this.renderer.setSize(width, height);
     this.renderScene();
   }
@@ -1381,11 +1418,19 @@ export class HatayGameEngine {
     }
   };
 
+  private onWindowUnlockAudio = () => {
+    if (this.phase === 'playing') {
+      this.audio.init();
+    }
+  };
+
   private bindInputs() {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
     document.addEventListener('visibilitychange', this.onBlur);
+    window.addEventListener('pointerdown', this.onWindowUnlockAudio, { passive: true });
+    window.addEventListener('touchstart', this.onWindowUnlockAudio, { passive: true });
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
@@ -1422,12 +1467,18 @@ export class HatayGameEngine {
   }
 
   public setTouchMove(moveX: number, moveZ: number, sprint: boolean) {
+    if (Math.abs(moveX) > 0.05 || Math.abs(moveZ) > 0.05) {
+      this.audio.init();
+    }
     this.touchMoveX = moveX;
     this.touchMoveZ = moveZ;
     this.touchSprint = sprint;
   }
 
   public setTouchDrive(throttle: number, steer: number, handbrake: boolean) {
+    if (Math.abs(throttle) > 0.05 || Math.abs(steer) > 0.05 || handbrake) {
+      this.audio.init();
+    }
     this.touchDriveThrottle = throttle;
     this.touchDriveSteer = steer;
     this.touchHandbrake = handbrake;
@@ -1465,6 +1516,7 @@ export class HatayGameEngine {
       document.body.dataset.state = 'paused';
       this.pushHud(true);
     } else if (this.phase === 'paused') {
+      this.audio.init();
       this.phase = 'playing';
       this.audio.setMusicEnabled(true);
       this.keysHeld.clear();
@@ -1475,6 +1527,7 @@ export class HatayGameEngine {
 
   public returnToTitle() {
     this.phase = 'title';
+    this.activeAdhanMosqueId = null;
     this.audio.silenceLoops();
     this.keysHeld.clear();
     this.touchMoveX = 0;
@@ -1487,6 +1540,7 @@ export class HatayGameEngine {
   }
 
   public restartGame() {
+    this.audio.init();
     this.resetRun();
     this.phase = 'playing';
     document.body.dataset.state = 'playing';
@@ -1496,6 +1550,7 @@ export class HatayGameEngine {
   }
 
   public releaseFromCustody() {
+    this.audio.init();
     this.playerX = KARAKOL_SPAWN.x;
     this.playerZ = KARAKOL_SPAWN.z;
     this.playerY = 0;
@@ -1711,6 +1766,7 @@ export class HatayGameEngine {
       this.activeVehicle.vz = 0;
       this.activeVehicle.speed = 0;
       this.activeVehicle = null;
+      this.playerEmergencyLightsOn = false;
       this.touchDriveThrottle = 0;
       this.touchDriveSteer = 0;
       this.touchHandbrake = false;
@@ -1753,15 +1809,36 @@ export class HatayGameEngine {
 
     this.updateDayNightAtmosphere(0);
     this.animateWorld(0);
+    this.updateWorldCulling();
     const destDistrict = getDistrictName(this.playerX, this.playerZ);
-    this.audio.setRegionalMusicForDistrict(
-      destDistrict,
-      this.elapsed,
-      isVibrantInterludeDistrict(destDistrict)
-    );
+    let nearestMosqueDist = Infinity;
+    let nearestMosqueId: string | null = null;
+    for (let i = 0; i < MOSQUES.length; i++) {
+      const m = MOSQUES[i];
+      const d = Math.hypot(m.x - this.playerX, m.z - this.playerZ);
+      if (d < nearestMosqueDist) {
+        nearestMosqueDist = d;
+        nearestMosqueId = m.id;
+      }
+    }
+    if (nearestMosqueDist < MOSQUE_ADHAN_RADIUS && nearestMosqueId) {
+      this.activeAdhanMosqueId = nearestMosqueId;
+      this.audio.updateMosqueAdhan(nearestMosqueDist, this.phase === 'playing', 0.18);
+    } else {
+      this.activeAdhanMosqueId = null;
+      this.audio.setRegionalMusicForDistrict(
+        destDistrict,
+        this.elapsed,
+        isVibrantInterludeDistrict(destDistrict)
+      );
+    }
     this.audio.playFootstep();
     this.spawnParticles(this.playerX, this.playerY + 1.2, this.playerZ, 12, 0x38bdf8, 3.2);
-    this.showToast(pt.toastLabel);
+    this.showToast(
+      nearestMosqueDist < MOSQUE_ADHAN_RADIUS
+        ? `🕌 ${pt.toastLabel} · Ezan okunuyor`
+        : pt.toastLabel
+    );
     this.pushHud(true);
     this.renderScene();
   }
@@ -1836,6 +1913,11 @@ export class HatayGameEngine {
         return `${fs.itemName.split(' ')[0].toUpperCase()} AL`;
       }
     }
+    for (const mosque of MOSQUES) {
+      if (Math.hypot(mosque.x - this.playerX, mosque.z - this.playerZ) < 24) {
+        return 'EZAN DİNLE';
+      }
+    }
     return null;
   }
 
@@ -1906,6 +1988,7 @@ export class HatayGameEngine {
       this.playerY = getSurfaceHeightAt(this.playerX, this.playerZ, exitedCar.y);
       this.camOrbitYaw = exitedCar.yaw;
       this.activeVehicle = null;
+      this.playerEmergencyLightsOn = false;
       this.touchDriveThrottle = 0;
       this.touchDriveSteer = 0;
       this.touchHandbrake = false;
@@ -1918,12 +2001,22 @@ export class HatayGameEngine {
         this.shopModalOpen = false;
         this.activeVehicle = best;
         this.activeVehicle.aiRole = undefined;
+        const isEmergency =
+          best.spec.kind === 'polis' ||
+          best.spec.kind === 'trafik_polisi' ||
+          best.spec.kind === 'ambulans' ||
+          best.spec.kind === 'itfaiye';
+        this.playerEmergencyLightsOn = isEmergency;
         setVehicleDriverMode(best.rig, 'player');
         this.camOrbitYaw = best.yaw;
         this.touchMoveX = 0;
         this.touchMoveZ = 0;
         this.touchSprint = false;
-        this.showToast(`${best.spec.name} kullanılıyor`);
+        this.showToast(
+          isEmergency
+            ? `${best.spec.name} kullanılıyor · Çakar & Siren için [H]`
+            : `${best.spec.name} kullanılıyor`
+        );
         this.playerRig.group.visible = false;
         this.audio.playCarDoor();
         this.pushHud(true);
@@ -1989,6 +2082,20 @@ export class HatayGameEngine {
         return;
       }
     }
+
+    for (const mosque of MOSQUES) {
+      const dm = Math.hypot(mosque.x - this.playerX, mosque.z - this.playerZ);
+      if (dm < 26) {
+        this.audio.init();
+        if (this.audio.isMuted()) {
+          this.audio.setMuted(false);
+        }
+        this.audio.updateMosqueAdhan(dm, this.phase === 'playing', 0.2);
+        this.showToast(`🕌 ${mosque.name} · Ezan okunuyor`);
+        this.pushHud(true);
+        return;
+      }
+    }
   }
 
   private handleOneShotActions() {
@@ -2017,6 +2124,12 @@ export class HatayGameEngine {
         this.handleInteractAction();
       } else if (this.keysJustPressed.has('KeyR') && this.activeVehicle) {
         this.cycleRadio();
+      } else if (this.keysJustPressed.has('KeyH') && this.activeVehicle) {
+        const k = this.activeVehicle.spec.kind;
+        if (k === 'polis' || k === 'trafik_polisi' || k === 'ambulans' || k === 'itfaiye') {
+          this.playerEmergencyLightsOn = !this.playerEmergencyLightsOn;
+          this.showToast(this.playerEmergencyLightsOn ? 'Çakar & Siren Açık' : 'Çakar & Siren Kapalı');
+        }
       } else if (this.keysJustPressed.has('Space') && !this.activeVehicle) {
         this.jumpBufferTimer = 0.14;
       }
@@ -2179,16 +2292,18 @@ export class HatayGameEngine {
 
     // 24-hour Sky, Moonlight, Streetlights & Animated World Props
     this.updateDayNightAtmosphere(dt);
-    this.animateWorld(dt);
 
     if (this.phase === 'title') {
-      this.playerRig.externalMixer?.update(dt);
+      this.audio.updateEmergencySiren(0, dt);
       this.updateTitleCamera(dt);
+      this.updateWorldCulling();
+      this.animateWorld(dt);
       this.renderScene();
       return;
     }
 
     if (this.phase === 'paused' || this.phase === 'gameover') {
+      this.audio.updateEmergencySiren(0, dt);
       this.renderScene();
       return;
     }
@@ -2197,6 +2312,8 @@ export class HatayGameEngine {
     if (this.hitstopTimer > 0) {
       this.hitstopTimer -= dt;
       this.updateCamera(dt);
+      this.updateWorldCulling();
+      this.animateWorld(dt);
       this.updateParticles(dt);
       this.renderScene();
       return;
@@ -2235,21 +2352,59 @@ export class HatayGameEngine {
     this.redLightCooldown = 0;
     this.updateMission(dt);
 
-    // 7. Update Particles, Camera, Scene Music, Mosque Proximity Ezan & Audio Loops
+    // 7. Update Particles, Camera, Culling, Animated World, Music, Mosque Adhan & Audio Loops
     this.updateParticles(dt);
     this.updateCamera(dt);
+    this.updateWorldCulling();
+    this.animateWorld(dt);
     this.updateSceneAudioAndMusic(dt);
 
     let nearestMosqueDist = Infinity;
+    let nearestMosqueIndex = -1;
     for (let i = 0; i < MOSQUES.length; i++) {
       const m = MOSQUES[i];
-      const d = Math.hypot(m.x - this.playerX, m.z - this.playerZ);
-      if (d < nearestMosqueDist) nearestMosqueDist = d;
+      const frontSign = m.facing === 'south' ? 1 : -1;
+      const courtZ = m.z + frontSign * (m.d * 0.5 + m.courtyardDepth * 0.45);
+      const dCenter = Math.hypot(m.x - this.playerX, m.z - this.playerZ);
+      const dCourt = Math.hypot(m.x - this.playerX, courtZ - this.playerZ);
+      const d = Math.min(dCenter, dCourt);
+      if (d < nearestMosqueDist) {
+        nearestMosqueDist = d;
+        nearestMosqueIndex = i;
+      }
     }
     this.audio.updateMosqueAdhan(nearestMosqueDist, this.phase === 'playing', dt);
+    if (nearestMosqueIndex >= 0 && nearestMosqueDist < MOSQUE_ADHAN_RADIUS) {
+      const m = MOSQUES[nearestMosqueIndex];
+      if (this.activeAdhanMosqueId !== m.id) {
+        this.activeAdhanMosqueId = m.id;
+        if (!this.audio.isMuted() && !this.toastText) {
+          this.showToast(`🕌 ${m.name} · Ezan okunuyor`);
+        }
+      }
+    } else if (nearestMosqueDist >= MOSQUE_ADHAN_RADIUS + 4) {
+      this.activeAdhanMosqueId = null;
+    }
 
     const speedAbs = this.activeVehicle ? Math.abs(this.activeVehicle.speed) : 0;
     this.audio.updateLoops(dt, Boolean(this.activeVehicle), speedAbs, 0, this.elapsed);
+
+    // Distance-attenuated Turkish dual-tone police/emergency siren for active flashing units
+    let maxSirenStrength = 0;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v.activeInTraffic || !this.isVehicleFlashing(v)) continue;
+      if (v === this.activeVehicle) {
+        maxSirenStrength = Math.max(maxSirenStrength, 0.85);
+        continue;
+      }
+      const dist = Math.hypot(v.x - this.playerX, v.z - this.playerZ);
+      if (dist < 95) {
+        const s = Math.pow(Math.max(0, 1 - dist / 95), 1.8);
+        if (s > maxSirenStrength) maxSirenStrength = s;
+      }
+    }
+    this.audio.updateEmergencySiren(maxSirenStrength, dt);
 
     // Check defeat condition
     if (this.hp <= 0 && this.phase === 'playing') {
@@ -2267,8 +2422,8 @@ export class HatayGameEngine {
     this.renderScene();
   }
 
-  private animateWorld(dt: number) {
-    // Distance + Frustum Culling across core landmarks and street props (0 allocations)
+  private updateWorldCulling() {
+    // Distance + Frustum Culling synced with current-frame camera (0 allocations)
     this.camera.updateMatrixWorld();
     _projScreenMat.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     _frustum.setFromProjectionMatrix(_projScreenMat);
@@ -2308,20 +2463,28 @@ export class HatayGameEngine {
         prop.group.visible = _frustum.intersectsSphere(_cullSphere);
       }
     }
+  }
+
+  private animateWorld(dt: number) {
 
     // Gentle Orontes River & Mediterranean Sea surface ripple scroll (zero GC)
     const waterOff = this.worldDyn.waterRippleTex.offset;
     waterOff.x = (waterOff.x + dt * 0.022) % 1;
     waterOff.y = (waterOff.y - dt * 0.055) % 1;
 
-    // Wave Turkish Flag vertices only when close to Meydan
-    if (this.playerX * this.playerX + this.playerZ * this.playerZ < 32400) {
-      const flagGeo = this.worldDyn.turkishFlagMesh.geometry;
-      const pos = flagGeo.attributes.position;
+    // Wave ALL Turkish Flags continuously in the Mediterranean breeze (never stops)
+    const tWave = this.elapsed * 4.8;
+    for (let fi = 0; fi < this.worldDyn.turkishFlagMeshes.length; fi++) {
+      const flagRef = this.worldDyn.turkishFlagMeshes[fi];
+      const pos = flagRef.mesh.geometry.attributes.position;
+      const w = Math.max(0.5, flagRef.width);
+      const phase = fi * 0.7;
       for (let i = 0; i < pos.count; i++) {
         const lx = pos.getX(i);
-        const u = (lx + 2.4) / 4.8;
-        const wave = Math.sin(this.elapsed * 4.5 - lx * 2.2) * 0.28 * u;
+        const u = Math.max(0, Math.min(1, lx / w));
+        const wave =
+          Math.sin(tWave + phase - lx * 2.1) * 0.3 * u +
+          Math.sin(tWave * 1.7 + phase - lx * 3.4) * 0.08 * u;
         pos.setZ(i, wave);
       }
       pos.needsUpdate = true;
@@ -2380,57 +2543,6 @@ export class HatayGameEngine {
     dt: number,
     squashY = 1
   ) {
-    if (rig.externalRoot) {
-      if (rig.externalMixer && rig.externalActions) {
-        const a = rig.externalActions;
-        const desired =
-          mode === 'sprint'
-            ? a.run || a.walk || a.idle
-            : mode === 'walk'
-            ? a.walk || a.idle
-            : mode === 'jump'
-            ? a.jump || a.run || a.idle
-            : mode === 'seated' || mode === 'seated_bench'
-            ? a.sit || a.idle
-            : mode === 'chat' || mode === 'traffic_signal'
-            ? a.clap || a.idle
-            : a.idle;
-
-        if (desired) {
-          const speedScale = mode === 'sprint' ? 1.45 : mode === 'walk' ? 1.18 : 1.0;
-          desired.setEffectiveTimeScale(speedScale);
-          if (desired !== rig.activeAction) {
-            const prev = rig.activeAction;
-            desired.reset();
-            desired.enabled = true;
-            desired.setEffectiveWeight(1);
-            desired.setEffectiveTimeScale(speedScale);
-            desired.play();
-            if (prev && prev !== desired) {
-              prev.crossFadeTo(desired, 0.14, false);
-            }
-            rig.activeAction = desired;
-          }
-        }
-        rig.externalMixer.update(dt);
-      } else if (rig.externalStaticRoot) {
-        const isMoving = mode === 'walk' || mode === 'sprint';
-        const isSeated = mode === 'seated' || mode === 'seated_bench';
-        const targetY = isSeated
-          ? -0.32
-          : isMoving
-          ? Math.abs(Math.sin(walkDist * 2.1)) * (mode === 'sprint' ? 0.08 : 0.05)
-          : Math.sin(this.elapsed * 2.0 + phaseSeed) * 0.012;
-        const targetZ = isMoving ? Math.sin(walkDist * 2.1) * 0.045 : 0;
-        const targetX = isMoving ? (mode === 'sprint' ? 0.1 : 0.05) : 0;
-        const damp = 1 - Math.exp(-12 * dt);
-        rig.externalStaticRoot.position.y += (targetY - rig.externalStaticRoot.position.y) * damp;
-        rig.externalStaticRoot.rotation.z += (targetZ - rig.externalStaticRoot.rotation.z) * damp;
-        rig.externalStaticRoot.rotation.x += (targetX - rig.externalStaticRoot.rotation.x) * damp;
-      }
-      return;
-    }
-
     const damp = 1 - Math.exp(-13 * dt);
     const invXZ = 1 / Math.sqrt(Math.max(0.6, squashY));
 
@@ -2889,39 +3001,65 @@ export class HatayGameEngine {
     v.rig.headlightBeams.visible =
       headlightsActive && (v === this.activeVehicle || Boolean(v.aiRole));
 
-    const useExternalCar = Boolean(v.rig.externalBody) && distToPlayer < 52;
-    if (v.rig.externalBody) {
-      v.rig.externalBody.visible = useExternalCar;
-      v.rig.proceduralBodyGroup.visible = !useExternalCar;
-      for (let wi = 0; wi < v.rig.wheels.length; wi++) {
-        v.rig.wheels[wi].visible = !useExternalCar;
-      }
-    }
-
     if (distToPlayer < 75) {
-      if (!useExternalCar) {
-        const wheelSpin = v.speed * dt * 2.8;
-        v.rig.wheels.forEach((w, idx) => {
-          if (w.children.length >= 2) {
-            w.children[0].rotation.x += wheelSpin;
-            w.children[1].rotation.x += wheelSpin;
-          }
-          if (idx < 2) {
-            w.rotation.y = v.steerAngle;
-          }
-        });
+      const wheelSpin = v.speed * dt * 2.8;
+      const wheels = v.rig.wheels;
+      for (let wi = 0; wi < wheels.length; wi++) {
+        const w = wheels[wi];
+        if (w.children.length >= 2) {
+          w.children[0].rotation.x += wheelSpin;
+          w.children[1].rotation.x += wheelSpin;
+        }
+        if (wi < 2) {
+          w.rotation.y = v.steerAngle;
+        }
       }
       v.rig.chassisGroup.rotation.z = -v.steerAngle * Math.min(1, Math.abs(v.speed) / 22) * 0.08;
     }
 
     if (v.rig.redBeacon && v.rig.blueBeacon) {
-      const activeChase = v.aiRole === 'police_pursuer' && this.wanted.stars > 0;
-      const flash = Math.sin(this.elapsed * 16) > 0;
+      const flashing = this.isVehicleFlashing(v);
+      const sub = (this.elapsed * 9.5 + v.sirenPhaseOffset) % 2;
+      const pulseA = sub < 0.22 || (sub > 0.34 && sub < 0.56);
+      const pulseB = (sub > 1.0 && sub < 1.22) || (sub > 1.34 && sub < 1.56);
+      const pulseW = (sub > 0.56 && sub < 0.76) || (sub > 1.56 && sub < 1.76);
+
       const rMat = v.rig.redBeacon.material as THREE.MeshStandardMaterial;
       const bMat = v.rig.blueBeacon.material as THREE.MeshStandardMaterial;
-      rMat.emissiveIntensity = activeChase ? (flash ? 2.5 : 0.2) : 0.4;
-      bMat.emissiveIntensity = activeChase ? (flash ? 0.2 : 2.5) : 0.4;
+      rMat.emissiveIntensity = flashing ? (pulseA ? 4.4 : 0.15) : 0.22;
+      bMat.emissiveIntensity = flashing ? (pulseB ? 4.4 : 0.15) : 0.22;
+
+      if (v.rig.whiteBeacon) {
+        const wMat = v.rig.whiteBeacon.material as THREE.MeshStandardMaterial;
+        wMat.emissiveIntensity = flashing ? (pulseW ? 4.2 : 0.15) : 0.15;
+      }
+      if (v.rig.redGlow) {
+        v.rig.redGlow.visible = flashing && pulseA;
+      }
+      if (v.rig.blueGlow) {
+        v.rig.blueGlow.visible = flashing && pulseB;
+      }
+      if (v.rig.whiteGlow) {
+        v.rig.whiteGlow.visible = flashing && pulseW;
+      }
     }
+  }
+
+  private isVehicleFlashing(v: WorldVehicle): boolean {
+    const k = v.spec.kind;
+    const isEmergency = k === 'polis' || k === 'trafik_polisi' || k === 'ambulans' || k === 'itfaiye';
+    if (!isEmergency) return false;
+    if (v === this.activeVehicle) {
+      return this.playerEmergencyLightsOn;
+    }
+    if (v.aiRole === 'police_pursuer' && this.wanted.stars > 0) {
+      return true;
+    }
+    // Periodic patrol çakar strobe burst (~6.5s every 20s, staggered across vehicles)
+    if (v.aiRole !== undefined) {
+      return (this.elapsed + v.sirenPhaseOffset) % 20 < 6.5;
+    }
+    return false;
   }
 
   private spawnDisembarkedOfficer(car: WorldVehicle) {
@@ -2933,7 +3071,12 @@ export class HatayGameEngine {
     _tmpPos2.z = spawnZ;
     const col = resolveCircleBuildingCollisions(_tmpPos2, 0.55);
     const variant: CharacterVariant = car.spec.kind === 'trafik_polisi' ? 'trafik_polisi' : 'polis';
-    const rig = createPlayerModel(this.shadowTex, variant, this.maxAniso);
+    const rig = createPlayerModel(
+      this.shadowTex,
+      variant,
+      this.maxAniso,
+      !this.isSoftwareGl && !this.isMobileDevice
+    );
     rig.group.position.set(col.x, getGroundHeight(col.x, col.z), col.z);
     rig.group.rotation.y = Math.atan2(this.playerX - col.x, this.playerZ - col.z);
     this.scene.add(rig.group);
@@ -3244,7 +3387,8 @@ export class HatayGameEngine {
       bucket.push(i);
     }
 
-    const activeCrowdLimit = Math.max(32, Math.round(this.totalCrowdActors * this.timeProfile.crowdRatio));
+    const rawCrowdLimit = Math.max(32, Math.round(this.totalCrowdActors * this.timeProfile.crowdRatio));
+    const activeCrowdLimit = this.isMobileDevice ? Math.min(rawCrowdLimit, 96) : rawCrowdLimit;
     let crowdCursor = 0;
     const pedVisDist = this.cullPed;
 
@@ -3714,7 +3858,7 @@ export class HatayGameEngine {
     this.sceneAudioCheckTimer = 0.4;
 
     const district = getDistrictName(this.playerX, this.playerZ);
-    if (this.elapsed >= 12) {
+    if (this.elapsed >= 12 && !this.activeAdhanMosqueId && this.audio.getMosqueAdhanLevel() <= 0.12) {
       const musicState = this.audio.setRegionalMusicForDistrict(district, this.elapsed);
       if (musicState.startedInterlude && !this.toastText) {
         this.showToast(`♪ ${musicState.label}`);
@@ -3863,17 +4007,21 @@ export class HatayGameEngine {
   }
 
   private updatePickups(dt: number) {
-    for (const pk of this.pickups) {
+    for (let i = 0; i < this.pickups.length; i++) {
+      const pk = this.pickups[i];
       if (pk.cooldown > 0) {
         pk.cooldown -= dt;
         pk.mesh.visible = false;
         continue;
       }
-      pk.mesh.visible = true;
+      const dist = Math.hypot(pk.x - this.playerX, pk.z - this.playerZ);
+      const visible = dist < 90;
+      pk.mesh.visible = visible;
+      if (!visible) continue;
       pk.mesh.rotation.y += dt * 2.4;
       pk.mesh.position.y = getGroundHeight(pk.x, pk.z) + 1.05 + Math.sin(this.elapsed * 3) * 0.18;
 
-      if (Math.hypot(pk.x - this.playerX, pk.z - this.playerZ) < 2.6) {
+      if (dist < 2.6) {
         this.respect += 25;
         pk.cooldown = 30;
         this.audio.playCashPickup();
@@ -4155,7 +4303,6 @@ export class HatayGameEngine {
       homePos: { x: 106, z: 44 },
       currentMusicTitle: this.audio.getCurrentMusicLabel(),
       graphicsQuality: this.graphicsQuality,
-      assetProgress: this.assetProgress,
     });
   }
 
@@ -4213,6 +4360,8 @@ export class HatayGameEngine {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     document.removeEventListener('visibilitychange', this.onBlur);
+    window.removeEventListener('pointerdown', this.onWindowUnlockAudio);
+    window.removeEventListener('touchstart', this.onWindowUnlockAudio);
     const dom = this.renderer.domElement;
     dom.removeEventListener('webglcontextlost', this.onContextLost, false);
     dom.removeEventListener('webglcontextrestored', this.onContextRestored, false);
@@ -4220,8 +4369,60 @@ export class HatayGameEngine {
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);
+
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    const disposedTex = new Set<THREE.Texture>();
+    const disposeTex = (tex: unknown) => {
+      if (tex && (tex as THREE.Texture).isTexture && !disposedTex.has(tex as THREE.Texture)) {
+        disposedTex.add(tex as THREE.Texture);
+        (tex as THREE.Texture).dispose();
+      }
+    };
+    const disposeMat = (mat: THREE.Material) => {
+      if (disposedMats.has(mat)) return;
+      disposedMats.add(mat);
+      const std = mat as THREE.MeshStandardMaterial;
+      disposeTex(std.map);
+      disposeTex(std.bumpMap);
+      disposeTex(std.normalMap);
+      disposeTex(std.roughnessMap);
+      disposeTex(std.metalnessMap);
+      disposeTex(std.emissiveMap);
+      disposeTex(std.aoMap);
+      mat.dispose();
+    };
+    this.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+        disposedGeos.add(mesh.geometry);
+        mesh.geometry.dispose();
+      }
+      if (mesh.material) {
+        if (Array.isArray(mesh.material)) {
+          for (let i = 0; i < mesh.material.length; i++) {
+            disposeMat(mesh.material[i]);
+          }
+        } else {
+          disposeMat(mesh.material);
+        }
+      }
+    });
+    this.scene.clear();
+    resetModelCaches();
+
+    this.sunLight?.shadow?.map?.dispose();
+    this.shadowTex?.dispose();
     this.envTarget?.dispose();
     this.envTarget = null;
+    this.vehicles.length = 0;
+    this.pedestrians.length = 0;
+    this.pickups.length = 0;
+    this.missionMarkers.length = 0;
+    this.seatOccupants.clear();
+    this.benchOccupants.clear();
+    this.keysHeld.clear();
+    this.keysJustPressed.clear();
     this.audio.dispose();
     this.renderer.dispose();
     if (dom.parentElement === this.mountEl) {

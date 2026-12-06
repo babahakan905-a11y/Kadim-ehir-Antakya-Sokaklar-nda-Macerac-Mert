@@ -4,6 +4,7 @@ import {
   BUILDINGS,
   BuildingCollider,
   CAFE_CLUSTERS,
+  CIVIC_LANDMARKS,
   ENTERABLE_SHOPS,
   EnterableShopDef,
   FOOD_STALLS,
@@ -27,6 +28,7 @@ import {
   TRAFFIC_SIGNS,
   TRASH_BINS,
   UNDERPASSES,
+  UZUN_CARSI_SHOPS,
   VehicleSpec,
   WOODEN_GAZEBOS,
   getGradePassRawElevation,
@@ -46,6 +48,7 @@ import {
   createFacilitySignTexture,
   createGrassParkTexture,
   createHomeTvTexture,
+  createKuyumcuShowcaseTexture,
   createManavCrateTexture,
   createMarketAisleTexture,
   createMobeseSignTexture,
@@ -64,14 +67,13 @@ import {
   createStoneWallBumpTexture,
   createStoneWallTexture,
   createStreetSignTexture,
+  createTelefoncuShowcaseTexture,
   createTrafficSignTexture,
   createTreeBarkTexture,
   createTurkishFlagTexture,
   createUludagGazozTexture,
   createWaterRippleTexture,
 } from './textures';
-
-import type { ArticulatedHumanParts, EdgeRiderTextures } from './driveAssetLoader';
 
 export interface PlayerRig {
   group: THREE.Group;
@@ -87,18 +89,6 @@ export interface PlayerRig {
   rightShin: THREE.Group;
   head: THREE.Group;
   shadowDisc: THREE.Mesh;
-  externalRoot?: THREE.Group;
-  externalStaticRoot?: THREE.Group;
-  externalMixer?: THREE.AnimationMixer;
-  externalActions?: {
-    idle?: THREE.AnimationAction;
-    walk?: THREE.AnimationAction;
-    run?: THREE.AnimationAction;
-    jump?: THREE.AnimationAction;
-    sit?: THREE.AnimationAction;
-    clap?: THREE.AnimationAction;
-  };
-  activeAction?: THREE.AnimationAction;
 }
 
 export type VehicleDriverMode = 'none' | 'civilian' | 'police' | 'player';
@@ -107,7 +97,6 @@ export interface VehicleRig {
   group: THREE.Group;
   chassisGroup: THREE.Group;
   proceduralBodyGroup: THREE.Group;
-  externalBody?: THREE.Group;
   beaconMount?: THREE.Group;
   wheels: THREE.Group[]; // [FL, FR, RL, RR]
   driverGroup: THREE.Group;
@@ -117,6 +106,10 @@ export interface VehicleRig {
   headlightBeams: THREE.Group;
   redBeacon?: THREE.Mesh;
   blueBeacon?: THREE.Mesh;
+  whiteBeacon?: THREE.Mesh;
+  redGlow?: THREE.Mesh;
+  blueGlow?: THREE.Mesh;
+  whiteGlow?: THREE.Mesh;
   shadowDisc: THREE.Mesh;
 }
 
@@ -322,7 +315,8 @@ function getCharVariantMats(variant: CharacterVariant, anisotropy: number): Char
 export function createPlayerModel(
   shadowTex: THREE.Texture,
   variant: CharacterVariant = 'player',
-  anisotropy = 1
+  anisotropy = 1,
+  castShadows = true
 ): PlayerRig {
   const group = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -463,7 +457,7 @@ export function createPlayerModel(
   bodyGroup.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (m.isMesh) {
-      m.castShadow = true;
+      m.castShadow = castShadows;
       m.receiveShadow = true;
     }
   });
@@ -502,194 +496,9 @@ export function createPlayerModel(
   };
 }
 
-/**
- * Wraps the 9 pre-split anatomical limb buckets extracted from unrigged static Free Fire
- * Drive meshes (e.g. girl, puma) into an interactive PlayerRig with anatomically aligned
- * shoulder, elbow, hip, and knee pivots so they walk, sprint, jump, chat, and sit naturally.
- */
-export function createArticulatedRigFromDriveParts(
-  shadowTex: THREE.Texture,
-  articulated: ArticulatedHumanParts
-): PlayerRig {
-  const group = new THREE.Group();
-  const bodyGroup = new THREE.Group();
-  group.add(bodyGroup);
-
-  const pv = articulated.pivots;
-  const attachSlot = (parent: THREE.Object3D, items: { geo: THREE.BufferGeometry; mat: THREE.Material }[]) => {
-    for (let i = 0; i < items.length; i++) {
-      const m = new THREE.Mesh(items[i].geo, items[i].mat);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      parent.add(m);
-    }
-  };
-
-  const torso = new THREE.Group();
-  torso.position.copy(pv.torsoHead);
-  attachSlot(torso, articulated.parts.torsoHead);
-  bodyGroup.add(torso);
-
-  const head = new THREE.Group();
-  head.position.set(0, articulated.height * 0.86, pv.torsoHead.z);
-  bodyGroup.add(head);
-
-  const leftArm = new THREE.Group();
-  leftArm.position.copy(pv.leftUpperArm);
-  attachSlot(leftArm, articulated.parts.leftUpperArm);
-  const leftForearm = new THREE.Group();
-  leftForearm.position.copy(pv.leftForearm).sub(pv.leftUpperArm);
-  attachSlot(leftForearm, articulated.parts.leftForearm);
-  leftArm.add(leftForearm);
-  bodyGroup.add(leftArm);
-
-  const rightArm = new THREE.Group();
-  rightArm.position.copy(pv.rightUpperArm);
-  attachSlot(rightArm, articulated.parts.rightUpperArm);
-  const rightForearm = new THREE.Group();
-  rightForearm.position.copy(pv.rightForearm).sub(pv.rightUpperArm);
-  attachSlot(rightForearm, articulated.parts.rightForearm);
-  rightArm.add(rightForearm);
-  bodyGroup.add(rightArm);
-
-  const leftLeg = new THREE.Group();
-  leftLeg.position.copy(pv.leftThigh);
-  attachSlot(leftLeg, articulated.parts.leftThigh);
-  const leftShin = new THREE.Group();
-  leftShin.position.copy(pv.leftShin).sub(pv.leftThigh);
-  attachSlot(leftShin, articulated.parts.leftShin);
-  leftLeg.add(leftShin);
-  bodyGroup.add(leftLeg);
-
-  const rightLeg = new THREE.Group();
-  rightLeg.position.copy(pv.rightThigh);
-  attachSlot(rightLeg, articulated.parts.rightThigh);
-  const rightShin = new THREE.Group();
-  rightShin.position.copy(pv.rightShin).sub(pv.rightThigh);
-  attachSlot(rightShin, articulated.parts.rightShin);
-  rightLeg.add(rightShin);
-  bodyGroup.add(rightLeg);
-
-  const geos = getSharedCharGeos();
-  if (!cachedCharShadowMat) {
-    cachedCharShadowMat = new THREE.MeshBasicMaterial({
-      map: shadowTex,
-      transparent: true,
-      opacity: 0.55,
-      depthWrite: false,
-    });
-  }
-  const shadowDisc = new THREE.Mesh(geos.shadowGeo, cachedCharShadowMat);
-  shadowDisc.rotation.x = -Math.PI / 2;
-  shadowDisc.position.y = 0.03;
-  group.add(shadowDisc);
-
-  return {
-    group,
-    bodyGroup,
-    torso,
-    leftArm,
-    rightArm,
-    leftForearm,
-    rightForearm,
-    leftLeg,
-    rightLeg,
-    leftShin,
-    rightShin,
-    head,
-    shadowDisc,
-  };
-}
-
-let cachedEdgeRiderMats: CharVariantMats | null = null;
-
-function getEdgeRiderMats(edgeTex: EdgeRiderTextures): CharVariantMats {
-  if (cachedEdgeRiderMats) return cachedEdgeRiderMats;
-  const base = getCharVariantMats('citizen_cool', 1);
-  cachedEdgeRiderMats = {
-    ...base,
-    torsoMat: edgeTex.shirt
-      ? new THREE.MeshStandardMaterial({ map: edgeTex.shirt, roughness: 0.6, metalness: 0.12 })
-      : base.torsoMat,
-    sleeveMat: edgeTex.shirt
-      ? new THREE.MeshStandardMaterial({ map: edgeTex.shirt, color: 0xdbeafe, roughness: 0.62, metalness: 0.1 })
-      : base.sleeveMat,
-    pantsMat: edgeTex.pants
-      ? new THREE.MeshStandardMaterial({ map: edgeTex.pants, roughness: 0.78, metalness: 0.08 })
-      : base.pantsMat,
-    headMat: edgeTex.body
-      ? new THREE.MeshStandardMaterial({ map: edgeTex.body, roughness: 0.58 })
-      : base.headMat,
-    hairMat: edgeTex.hair
-      ? new THREE.MeshStandardMaterial({ map: edgeTex.hair, roughness: 0.8 })
-      : base.hairMat,
-    shoeUpperMat: edgeTex.shoes
-      ? new THREE.MeshStandardMaterial({ map: edgeTex.shoes, roughness: 0.5 })
-      : base.shoeUpperMat,
-    glassesMat: edgeTex.glasses
-      ? new THREE.MeshStandardMaterial({ map: edgeTex.glasses, roughness: 0.15, metalness: 0.65 })
-      : base.glassesMat,
-  };
-  return cachedEdgeRiderMats;
-}
-
-export function createEdgeRiderPlayerModel(
-  shadowTex: THREE.Texture,
-  edgeTex: EdgeRiderTextures,
-  anisotropy = 1
-): PlayerRig {
-  const rig = createPlayerModel(shadowTex, 'citizen_cool', anisotropy);
-  const mats = getEdgeRiderMats(edgeTex);
-  const geos = getSharedCharGeos();
-
-  (rig.torso as THREE.Mesh).material = mats.torsoMat;
-  (rig.leftArm as THREE.Mesh).material = mats.sleeveMat;
-  (rig.rightArm as THREE.Mesh).material = mats.sleeveMat;
-  (rig.leftLeg as THREE.Mesh).material = mats.pantsMat;
-  (rig.rightLeg as THREE.Mesh).material = mats.pantsMat;
-
-  rig.leftForearm.traverse((c) => {
-    const m = c as THREE.Mesh;
-    if (m.isMesh && m.geometry === geos.forearmGeo) m.material = mats.sleeveMat;
-  });
-  rig.rightForearm.traverse((c) => {
-    const m = c as THREE.Mesh;
-    if (m.isMesh && m.geometry === geos.forearmGeo) m.material = mats.sleeveMat;
-  });
-  rig.leftShin.traverse((c) => {
-    const m = c as THREE.Mesh;
-    if (m.isMesh) {
-      if (m.geometry === geos.shinGeo || m.geometry === geos.kneeGeo) m.material = mats.pantsMat;
-      if (m.geometry === geos.shoeUpperGeo) m.material = mats.shoeUpperMat;
-    }
-  });
-  rig.rightShin.traverse((c) => {
-    const m = c as THREE.Mesh;
-    if (m.isMesh) {
-      if (m.geometry === geos.shinGeo || m.geometry === geos.kneeGeo) m.material = mats.pantsMat;
-      if (m.geometry === geos.shoeUpperGeo) m.material = mats.shoeUpperMat;
-    }
-  });
-  rig.head.traverse((c) => {
-    const m = c as THREE.Mesh;
-    if (m.isMesh && m.geometry === geos.hairGeo) m.material = mats.hairMat;
-  });
-
-  // Edge Rider signature visor sunglasses
-  const lensL = new THREE.Mesh(geos.lensGeo, mats.glassesMat);
-  lensL.position.set(-0.062, 0.024, 0.184);
-  const lensR = new THREE.Mesh(geos.lensGeo, mats.glassesMat);
-  lensR.position.set(0.062, 0.024, 0.184);
-  const bridge = new THREE.Mesh(geos.bridgeGeo, mats.glassesMat);
-  bridge.position.set(0, 0.026, 0.184);
-  rig.head.add(lensL, lensR, bridge);
-
-  return rig;
-}
-
 function buildSculptedCarGeometry(spec: VehicleSpec): THREE.BufferGeometry {
   const halfL = spec.length * 0.5;
-  const isVan = spec.kind === 'dolmus';
+  const isVan = spec.kind === 'dolmus' || spec.kind === 'ambulans' || spec.kind === 'itfaiye';
   const isSport = spec.kind === 'turbo';
   const w = spec.width * 0.88; // extrusion width (bevels add ~0.16)
 
@@ -919,7 +728,8 @@ export function createVehicleModel(
   spec: VehicleSpec,
   anisotropy: number,
   shadowTex: THREE.Texture,
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  isMobileDevice = false
 ): VehicleRig {
   const group = new THREE.Group();
   const chassisGroup = new THREE.Group();
@@ -928,16 +738,18 @@ export function createVehicleModel(
   group.add(chassisGroup);
 
   const shared = getSharedVehicleMats(anisotropy);
-  const cacheKey = `${spec.kind}_${isSoftwareGl ? 'sw' : 'hw'}`;
+  const useLightweightPaint = isSoftwareGl || isMobileDevice;
+  const cacheKey = `${spec.kind}_${useLightweightPaint ? 'lite' : 'hw'}`;
   let kindCache = cachedVehicleKinds.get(cacheKey);
   if (!kindCache) {
     const liveryTex = createCarLiveryTexture(spec.kind, anisotropy);
-    const bodyMat = isSoftwareGl
+    const bodyMat = useLightweightPaint
       ? new THREE.MeshStandardMaterial({
           color: 0xffffff,
           map: liveryTex,
-          roughness: 0.24,
-          metalness: 0.26,
+          roughness: 0.2,
+          metalness: 0.34,
+          envMapIntensity: 1.2,
         })
       : new THREE.MeshPhysicalMaterial({
           color: 0xffffff,
@@ -949,13 +761,15 @@ export function createVehicleModel(
           envMapIntensity: 1.25,
         });
     const roofHex =
-      spec.kind === 'polis' || spec.kind === 'trafik_polisi' || spec.kind === 'dolmus'
+      spec.kind === 'polis' || spec.kind === 'trafik_polisi' || spec.kind === 'dolmus' || spec.kind === 'ambulans'
         ? 0xf8fafc
+        : spec.kind === 'itfaiye'
+        ? 0xb91c1c
         : spec.kind === 'turbo'
         ? 0x18181b
         : spec.bodyColor;
-    const roofMat = isSoftwareGl
-      ? new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.24, metalness: 0.22 })
+    const roofMat = useLightweightPaint
+      ? new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.2, metalness: 0.3, envMapIntensity: 1.2 })
       : new THREE.MeshPhysicalMaterial({
           color: roofHex,
           roughness: 0.18,
@@ -996,9 +810,10 @@ export function createVehicleModel(
 
   const w = spec.width;
   const l = spec.length;
-  const isVan = spec.kind === 'dolmus';
+  const isVan = spec.kind === 'dolmus' || spec.kind === 'ambulans' || spec.kind === 'itfaiye';
   const isSport = spec.kind === 'turbo';
   const isPolice = spec.kind === 'polis' || spec.kind === 'trafik_polisi';
+  const isEmergency = isPolice || spec.kind === 'ambulans' || spec.kind === 'itfaiye';
 
   // 1. Sculpted Lower Chassis Body (up to beltline)
   const bodyMesh = new THREE.Mesh(kindCache.bodyGeo, kindCache.bodyMat);
@@ -1159,9 +974,13 @@ export function createVehicleModel(
   rearPlate.position.set(0, 0.34, -l * 0.5 - 0.15);
   proceduralBodyGroup.add(rearPlate);
 
-  // 5. Roof Accents & Type-Specific Details
+  // 5. Roof Accents & Type-Specific Details (Multi-LED Çakar Lightbars + Ambulans & İtfaiye Superstructures)
   let redBeacon: THREE.Mesh | undefined;
   let blueBeacon: THREE.Mesh | undefined;
+  let whiteBeacon: THREE.Mesh | undefined;
+  let redGlow: THREE.Mesh | undefined;
+  let blueGlow: THREE.Mesh | undefined;
+  let whiteGlow: THREE.Mesh | undefined;
   let beaconMount: THREE.Group | undefined;
 
   if (spec.kind === 'taksi' && kindCache.specialTexMat) {
@@ -1181,26 +1000,6 @@ export function createVehicleModel(
       strut.position.set(side * (w * 0.28), 0.98, -l * 0.42);
       proceduralBodyGroup.add(strut);
     }
-  } else if (isPolice) {
-    beaconMount = new THREE.Group();
-    beaconMount.position.set(0, 1.5, -0.16);
-    const lightBarBase = new THREE.Mesh(new THREE.BoxGeometry(w * 0.72, 0.1, 0.26), shared.chromeMat);
-    beaconMount.add(lightBarBase);
-
-    redBeacon = new THREE.Mesh(
-      new THREE.BoxGeometry(w * 0.3, 0.13, 0.24),
-      new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 1.5 })
-    );
-    redBeacon.position.set(-w * 0.18, 0.06, 0);
-    beaconMount.add(redBeacon);
-
-    blueBeacon = new THREE.Mesh(
-      new THREE.BoxGeometry(w * 0.3, 0.13, 0.24),
-      new THREE.MeshStandardMaterial({ color: 0x3b82f6, emissive: 0x3b82f6, emissiveIntensity: 1.5 })
-    );
-    blueBeacon.position.set(w * 0.18, 0.06, 0);
-    beaconMount.add(blueBeacon);
-    chassisGroup.add(beaconMount);
   } else if (spec.kind === 'sahin') {
     const hoodScoop = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.07, 0.38), kindCache.trimMat);
     hoodScoop.position.set(0, 0.9, l * 0.22);
@@ -1209,6 +1008,157 @@ export function createVehicleModel(
     const rearLip = new THREE.Mesh(new THREE.BoxGeometry(w * 0.88, 0.07, 0.22), kindCache.trimMat);
     rearLip.position.set(0, 0.96, -l * 0.44);
     proceduralBodyGroup.add(rearLip);
+  }
+
+  if (spec.kind === 'ambulans') {
+    // Tall enclosed medical patient box behind driver cab + 112 red stripe & crescent
+    const medBox = new THREE.Mesh(
+      new THREE.BoxGeometry(w * 0.94, 1.38, l * 0.56),
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.12 })
+    );
+    medBox.position.set(0, 1.68, -l * 0.18);
+    const medStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(w * 0.955, 0.24, l * 0.565),
+      new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35 })
+    );
+    medStripe.position.set(0, 1.48, -l * 0.18);
+    const ambBoard = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.3, 0.3),
+      new THREE.MeshBasicMaterial({ map: createSignTexture('112 ACİL AMBULANS', '#ffffff', '#dc2626', anisotropy) })
+    );
+    ambBoard.position.set(0, 1.98, l * 0.105);
+    proceduralBodyGroup.add(medBox, medStripe, ambBoard);
+  } else if (spec.kind === 'itfaiye') {
+    // Heavy-duty fire engine water tank superstructure + extendable silver aluminum roof ladder + hose shutters
+    const tankBox = new THREE.Mesh(
+      new THREE.BoxGeometry(w * 0.94, 1.46, l * 0.6),
+      new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.32, metalness: 0.22 })
+    );
+    tankBox.position.set(0, 1.72, -l * 0.17);
+    const shutterMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.65 });
+    for (const sx of [-w * 0.475, w * 0.475]) {
+      const shutter = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.95, l * 0.42), shutterMat);
+      shutter.position.set(sx, 1.56, -l * 0.16);
+      proceduralBodyGroup.add(shutter);
+    }
+    const ladderGroup = new THREE.Group();
+    ladderGroup.position.set(0, 2.54, -l * 0.18);
+    for (const rx of [-0.28, 0.28]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, l * 0.64), shutterMat);
+      rail.position.x = rx;
+      ladderGroup.add(rail);
+    }
+    for (let r = -l * 0.28; r <= l * 0.28; r += 0.44) {
+      const rung = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.05, 0.06), shutterMat);
+      rung.position.z = r;
+      ladderGroup.add(rung);
+    }
+    const fireSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.4, 0.3),
+      new THREE.MeshBasicMaterial({ map: createSignTexture('HATAY İTFAİYESİ 110', '#facc15', '#991b1b', anisotropy) })
+    );
+    fireSign.position.set(0, 2.02, l * 0.135);
+    proceduralBodyGroup.add(tankBox, ladderGroup, fireSign);
+  }
+
+  if (isEmergency) {
+    const barY = spec.kind === 'ambulans' ? 2.42 : spec.kind === 'itfaiye' ? 2.02 : 1.51;
+    const barZ = spec.kind === 'itfaiye' ? l * 0.32 : spec.kind === 'ambulans' ? l * 0.28 : -0.16;
+    const barW = w * 0.78;
+    beaconMount = new THREE.Group();
+    beaconMount.position.set(0, barY, barZ);
+
+    // Sleek dark aerodynamic aluminum çakar bar housing + mounting feet
+    const housing = new THREE.Mesh(
+      new THREE.BoxGeometry(barW, 0.075, 0.28),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.72 })
+    );
+    beaconMount.add(housing);
+    for (const fx of [-barW * 0.42, barW * 0.42]) {
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.22), shared.chromeMat);
+      foot.position.set(fx, -0.055, 0);
+      beaconMount.add(foot);
+    }
+
+    const redColor = spec.kind === 'itfaiye' ? 0xef4444 : 0xef4444;
+    const blueColor = spec.kind === 'itfaiye' ? 0xf59e0b : 0x3b82f6;
+
+    // Left 3-LED Red Çakar Module
+    const redMat = new THREE.MeshStandardMaterial({
+      color: redColor,
+      emissive: redColor,
+      emissiveIntensity: 0.35,
+      roughness: 0.18,
+    });
+    redBeacon = new THREE.Mesh(new THREE.BoxGeometry(barW * 0.34, 0.11, 0.24), redMat);
+    redBeacon.position.set(-barW * 0.3, 0.065, 0);
+    beaconMount.add(redBeacon);
+
+    // Center High-Intensity White Strobe LED
+    const whiteMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.2,
+      roughness: 0.12,
+    });
+    whiteBeacon = new THREE.Mesh(new THREE.BoxGeometry(barW * 0.18, 0.11, 0.24), whiteMat);
+    whiteBeacon.position.set(0, 0.065, 0);
+    beaconMount.add(whiteBeacon);
+
+    // Right 3-LED Blue (or Amber for fire engine) Çakar Module
+    const blueMat = new THREE.MeshStandardMaterial({
+      color: blueColor,
+      emissive: blueColor,
+      emissiveIntensity: 0.35,
+      roughness: 0.18,
+    });
+    blueBeacon = new THREE.Mesh(new THREE.BoxGeometry(barW * 0.34, 0.11, 0.24), blueMat);
+    blueBeacon.position.set(barW * 0.3, 0.065, 0);
+    beaconMount.add(blueBeacon);
+
+    // Additive Halo Glow Sprites (visible day & night when çakar flashes)
+    const haloGeo = new THREE.SphereGeometry(0.42, 8, 6);
+    redGlow = new THREE.Mesh(
+      haloGeo,
+      new THREE.MeshBasicMaterial({
+        color: redColor,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    redGlow.position.set(-barW * 0.3, 0.08, 0);
+    redGlow.visible = false;
+
+    whiteGlow = new THREE.Mesh(
+      haloGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    whiteGlow.position.set(0, 0.08, 0);
+    whiteGlow.visible = false;
+
+    blueGlow = new THREE.Mesh(
+      haloGeo,
+      new THREE.MeshBasicMaterial({
+        color: blueColor,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    blueGlow.position.set(barW * 0.3, 0.08, 0);
+    blueGlow.visible = false;
+
+    beaconMount.add(redGlow, whiteGlow, blueGlow);
+    chassisGroup.add(beaconMount);
   }
 
   // 6. 4 Sculpted Alloy Wheels + Red Brake Calipers + Recessed Wheel Wells (Shared Geometries!)
@@ -1263,10 +1213,12 @@ export function createVehicleModel(
     bodyMesh.receiveShadow = true;
     roofPanel.castShadow = true;
     roofPanel.receiveShadow = true;
-    for (const wg of wheels) {
-      wg.traverse((c) => {
-        if ((c as THREE.Mesh).isMesh) c.castShadow = true;
-      });
+    if (!isMobileDevice) {
+      for (const wg of wheels) {
+        wg.traverse((c) => {
+          if ((c as THREE.Mesh).isMesh) c.castShadow = true;
+        });
+      }
     }
   }
 
@@ -1292,6 +1244,10 @@ export function createVehicleModel(
     headlightBeams,
     redBeacon,
     blueBeacon,
+    whiteBeacon,
+    redGlow,
+    blueGlow,
+    whiteGlow,
     shadowDisc,
   };
 }
@@ -2643,11 +2599,29 @@ function buildMosqueComplexMesh(
   return group;
 }
 
+export interface WavingFlagRef {
+  mesh: THREE.Mesh;
+  width: number;
+}
+
+function createWavingFlagMesh(width: number, height: number, flagTex: THREE.Texture): THREE.Mesh {
+  const geo = new THREE.PlaneGeometry(width, height, 10, 6);
+  // Pin left edge (x = 0) directly at the flagpole so wind waves only ripple outward toward +width!
+  geo.translate(width * 0.5, 0, 0);
+  const mat = new THREE.MeshStandardMaterial({
+    map: flagTex,
+    roughness: 0.62,
+    side: THREE.DoubleSide,
+  });
+  return new THREE.Mesh(geo, mat);
+}
+
 function buildRoundaboutMesh(
   rb: RoundaboutDef,
   anisotropy: number,
   flagTex: THREE.Texture,
-  asphaltBump: THREE.CanvasTexture
+  asphaltBump: THREE.CanvasTexture,
+  turkishFlagMeshes: WavingFlagRef[]
 ): THREE.Group {
   const group = new THREE.Group();
   const baseGroundY = getGroundHeight(rb.x, rb.z);
@@ -2795,11 +2769,9 @@ function buildRoundaboutMesh(
       new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.7, roughness: 0.25 })
     );
     fPole.position.set(1.6, 4.1, 1.4);
-    const flag = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.1, 1.35),
-      new THREE.MeshStandardMaterial({ map: flagTex, side: THREE.DoubleSide })
-    );
-    flag.position.set(2.65, 7.15, 1.4);
+    const flag = createWavingFlagMesh(2.2, 1.45, flagTex);
+    flag.position.set(1.6, 7.15, 1.4);
+    turkishFlagMeshes.push({ mesh: flag, width: 2.2 });
     group.add(fPole, flag);
   } else {
     // Honda Kavşağı Atatürk & Hatay Independence Monument + Fountain Ring
@@ -2831,11 +2803,9 @@ function buildRoundaboutMesh(
       new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.7, roughness: 0.25 })
     );
     fPole.position.set(2.4, 4.5, -2.2);
-    const flag = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.6, 1.7),
-      new THREE.MeshStandardMaterial({ map: flagTex, side: THREE.DoubleSide })
-    );
-    flag.position.set(3.7, 7.9, -2.2);
+    const flag = createWavingFlagMesh(2.7, 1.75, flagTex);
+    flag.position.set(2.4, 7.9, -2.2);
+    turkishFlagMeshes.push({ mesh: flag, width: 2.7 });
     group.add(pool, basePlinth, obelisk, medal, goldTop, plaqueW, plaqueS, fPole, flag);
   }
 
@@ -3070,6 +3040,7 @@ export interface WorldDynamicElements {
   skyMat: THREE.ShaderMaterial;
   skyDome: THREE.Mesh;
   turkishFlagMesh: THREE.Mesh;
+  turkishFlagMeshes: WavingFlagRef[];
   riverWaterMesh: THREE.Mesh;
   seaWaterMesh: THREE.Mesh;
   waterfallMesh: THREE.Mesh;
@@ -3089,7 +3060,8 @@ export interface WorldDynamicElements {
 
 export function buildHatayWorld(
   scene: THREE.Scene,
-  anisotropy: number
+  anisotropy: number,
+  isMobileDevice = false
 ): WorldDynamicElements {
   const shadowTex = createContactShadowTexture();
   const brandTextures: BrandTextures = {
@@ -3194,8 +3166,8 @@ export function buildHatayWorld(
   const skyDome = new THREE.Mesh(new THREE.SphereGeometry(275, 20, 14), skyMat);
   scene.add(skyDome);
 
-  // 1. 2.4 km Urban Ground + Batı Antakya Sand + Amanos/Habibi Neccar Mountain Ridge (with exact inner cutout for sunken Dal-Çık Underpasses)
-  const terrainGeo = new THREE.PlaneGeometry(2400, 2400, 96, 96);
+  // 1. 3.0 km Urban Ground + Batı Antakya Sand + Amanos/Habibi Neccar Mountain Ridge (with exact inner cutout for sunken Dal-Çık Underpasses)
+  const terrainGeo = new THREE.PlaneGeometry(3000, 3000, 120, 120);
   terrainGeo.rotateX(-Math.PI / 2);
   const posAttr = terrainGeo.attributes.position;
   const colors = new Float32Array(posAttr.count * 3);
@@ -3206,8 +3178,8 @@ export function buildHatayWorld(
     const vz = posAttr.getZ(i);
     let vy = -0.08;
 
-    if (vx < -908) {
-      vy = -Math.min(1.6, ((-908 - vx) / 26) * 1.6) - 0.08;
+    if (vx < SEA_X_START + 7) {
+      vy = -Math.min(1.6, ((SEA_X_START + 7 - vx) / 26) * 1.6) - 0.08;
     } else if (vx > MOUNTAIN_X_START + 6) {
       const dx = vx - (MOUNTAIN_X_START + 6);
       const wave = Math.sin(vz * 0.05) * 2.2 + Math.cos(vz * 0.025) * 3.2;
@@ -3215,7 +3187,7 @@ export function buildHatayWorld(
     }
     posAttr.setY(i, vy);
 
-    if (vx < -875) {
+    if (vx < SEA_X_START + 45) {
       tmpColor.setHex(0xe5c998); // Batı Antakya sunlit beach sand
     } else if (vx > MOUNTAIN_X_START) {
       tmpColor.setHex(vy > 12 ? 0x9b8a70 : 0x5c7f43); // Habibi Neccar forested hills & warm stone ridge
@@ -3560,9 +3532,9 @@ export function buildHatayWorld(
   interInst.computeBoundingSphere();
   scene.add(interInst);
 
-  // 4. Asi Nehri (Orontes River 2.1 km) + Sliced Stone Embankments + Akdeniz Sea
+  // 4. Asi Nehri (Orontes River 2.6 km) + Sliced Stone Embankments + Akdeniz Sea
   const riverbed = new THREE.Mesh(
-    new THREE.PlaneGeometry(16.2, 2100),
+    new THREE.PlaneGeometry(16.2, 2600),
     new THREE.MeshStandardMaterial({ color: 0x3f372d, roughness: 0.96 })
   );
   riverbed.rotation.x = -Math.PI / 2;
@@ -3580,20 +3552,20 @@ export function buildHatayWorld(
     transparent: true,
     opacity: 0.88,
   });
-  const riverWaterMesh = new THREE.Mesh(new THREE.PlaneGeometry(16, 2100, 8, 64), waterMat);
+  const riverWaterMesh = new THREE.Mesh(new THREE.PlaneGeometry(16, 2600, 8, 72), waterMat);
   riverWaterMesh.rotation.x = -Math.PI / 2;
   riverWaterMesh.position.set(RIVER_CENTER_X, -0.55, 0);
   scene.add(riverWaterMesh);
 
-  const seaWaterMesh = new THREE.Mesh(new THREE.PlaneGeometry(700, 2400, 20, 24), waterMat);
+  const seaWaterMesh = new THREE.Mesh(new THREE.PlaneGeometry(800, 2900, 20, 24), waterMat);
   seaWaterMesh.rotation.x = -Math.PI / 2;
-  seaWaterMesh.position.set(SEA_X_START - 350, -0.5, 0);
+  seaWaterMesh.position.set(SEA_X_START - 400, -0.5, 0);
   scene.add(seaWaterMesh);
 
   const quayMat = new THREE.MeshStandardMaterial({ color: 0xb9a892, roughness: 0.86, envMapIntensity: 0.38 });
   const sortedBridges = [...BRIDGES].sort((a, b) => a.zCenter - b.zCenter);
   const quaySpans: [number, number][] = [];
-  let cursorZ = -920;
+  let cursorZ = -1160;
   for (const b of sortedBridges) {
     const gapEnd = b.zCenter - b.halfWidth - 0.5;
     if (gapEnd > cursorZ + 1) {
@@ -3601,7 +3573,7 @@ export function buildHatayWorld(
     }
     cursorZ = b.zCenter + b.halfWidth + 0.5;
   }
-  if (cursorZ < 920) quaySpans.push([cursorZ, 920]);
+  if (cursorZ < 1160) quaySpans.push([cursorZ, 1160]);
 
   for (const bankX of [-14.3, 2.3]) {
     for (const [z0, z1] of quaySpans) {
@@ -3792,7 +3764,7 @@ export function buildHatayWorld(
     for (const im of [towerCoreInst, towerPodiumInst, towerCrownInst]) {
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.castShadow = true;
+      im.castShadow = !isMobileDevice;
       im.receiveShadow = true;
       im.computeBoundingSphere();
       scene.add(im);
@@ -4022,7 +3994,7 @@ export function buildHatayWorld(
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
       if (im === aptBodyInst) {
-        im.castShadow = true;
+        im.castShadow = !isMobileDevice;
         im.receiveShadow = true;
       }
       im.computeBoundingSphere();
@@ -4040,14 +4012,13 @@ export function buildHatayWorld(
     }
   }
 
-  // 8. Animated Turkish Flag at Habibi Neccar Monument
+  // 8. Continuous Waving Turkish Flags (Habibi Neccar + Roundabouts + Civic Compounds)
   const flagTex = createTurkishFlagTexture(anisotropy);
-  const turkishFlagMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(5.2, 3.5, 12, 8),
-    new THREE.MeshStandardMaterial({ map: flagTex, roughness: 0.65, side: THREE.DoubleSide })
-  );
-  turkishFlagMesh.position.set(150 + 2.6, getGroundHeight(150, 16) + 11.4, 16);
+  const turkishFlagMeshes: WavingFlagRef[] = [];
+  const turkishFlagMesh = createWavingFlagMesh(5.2, 3.5, flagTex);
+  turkishFlagMesh.position.set(150, getGroundHeight(150, 16) + 11.4, 16);
   scene.add(turkishFlagMesh);
+  turkishFlagMeshes.push({ mesh: turkishFlagMesh, width: 5.2 });
 
   // 8b. Distinct Mosques (Camiler with Minarets, Abdesthane, WC & Walk-In Prayer Halls)
   for (const mosque of MOSQUES) {
@@ -4058,7 +4029,7 @@ export function buildHatayWorld(
 
   // 8c. Köprübaşı Atatürk Heykeli Roundabout & Antakya Honda Kavşağı
   for (const rb of ROUNDABOUTS) {
-    const rbGroup = buildRoundaboutMesh(rb, anisotropy, flagTex, interAsphaltBump);
+    const rbGroup = buildRoundaboutMesh(rb, anisotropy, flagTex, interAsphaltBump, turkishFlagMeshes);
     scene.add(rbGroup);
   }
 
@@ -4066,6 +4037,336 @@ export function buildHatayWorld(
   for (const gp of GRADE_PASSES) {
     const gpGroup = buildGradePassMesh(gp, anisotropy, interAsphaltBump);
     scene.add(gpGroup);
+  }
+
+  // 8e. Hatay Civic Institutions, Hastane, İtfaiye, Orman, Karayolları, Belediye, Meclis, PTT, Car-Free Uzun Çarşı & Hal Pazar
+  const flagPoleMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.72, roughness: 0.25 });
+  const awningStripeMatRed = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.65 });
+  const awningStripeMatGold = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.65 });
+  const awningStripeMatBlue = new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.65 });
+  const awningStripeMatGreen = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.65 });
+  const stoneArcadeMat = new THREE.MeshStandardMaterial({ color: 0xd9c5a7, roughness: 0.78 });
+  const steelTrussMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.55, roughness: 0.4 });
+  const kuyumcuVitrineMat = new THREE.MeshBasicMaterial({ map: createKuyumcuShowcaseTexture(anisotropy) });
+  const telefoncuVitrineMat = new THREE.MeshBasicMaterial({ map: createTelefoncuShowcaseTexture(anisotropy) });
+  const pttYellowMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.42 });
+  const pttNavyMat = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.45 });
+  const lanternGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xfef3c7,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.9,
+    roughness: 0.3,
+  });
+
+  for (const lm of CIVIC_LANDMARKS) {
+    const lGroup = new THREE.Group();
+    const plazaMat = new THREE.MeshStandardMaterial({
+      map: cobbleTex,
+      roughness: 0.85,
+      color: lm.kind === 'uzun_carsi_pazar' ? 0xe7d6bc : lm.kind === 'hal_pazar' ? 0xe2e8f0 : 0xf1ece0,
+    });
+    const courtyard = new THREE.Mesh(
+      new THREE.PlaneGeometry(lm.compoundHw * 1.9, lm.compoundHd * 1.9),
+      plazaMat
+    );
+    courtyard.rotation.x = -Math.PI / 2;
+    courtyard.position.set(lm.x, 0.095, lm.z);
+    courtyard.receiveShadow = true;
+    lGroup.add(courtyard);
+
+    // Compound Flagpole with Continuous Waving Turkish Flag
+    if (lm.hasTurkishFlag) {
+      const fx =
+        lm.kind === 'meclis'
+          ? lm.x + 12
+          : lm.kind === 'belediye'
+          ? lm.x - 14
+          : lm.kind === 'uzun_carsi_pazar'
+          ? lm.x - 38
+          : lm.x + 16;
+      const fz =
+        lm.kind === 'meclis'
+          ? lm.z + 10
+          : lm.kind === 'belediye'
+          ? lm.z - 12
+          : lm.kind === 'uzun_carsi_pazar'
+          ? lm.z - 2
+          : lm.kind === 'hastane' || lm.kind === 'itfaiye'
+          ? lm.z - 10
+          : lm.z + 10;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 11.5, 8), flagPoleMat);
+      pole.position.set(fx, 5.75, fz);
+      const tFlag = createWavingFlagMesh(3.4, 2.2, flagTex);
+      tFlag.position.set(fx, 10.35, fz);
+      turkishFlagMeshes.push({ mesh: tFlag, width: 3.4 });
+      lGroup.add(pole, tFlag);
+    }
+
+    if (lm.kind === 'hastane') {
+      const hSign = new THREE.Mesh(
+        new THREE.BoxGeometry(22, 2.8, 0.45),
+        new THREE.MeshBasicMaterial({
+          map: createFacilitySignTexture(anisotropy, 'HATAY HASTANESİ', 'ACİL SERVİS · 112', '#ffffff', '#dc2626', '#991b1b'),
+        })
+      );
+      hSign.position.set(lm.x, 16.5, lm.z + 0.8);
+      const acilSign = new THREE.Mesh(
+        new THREE.BoxGeometry(12, 1.7, 0.4),
+        new THREE.MeshBasicMaterial({
+          map: createFacilitySignTexture(anisotropy, 'ACİL · 112', 'AMBULANS GİRİŞİ', '#dc2626', '#ffffff', '#ffffff'),
+        })
+      );
+      acilSign.position.set(lm.x, 6.2, lm.z - 10.6);
+      // Red Cross emblem on facade
+      const crossV = new THREE.Mesh(new THREE.BoxGeometry(1.1, 3.8, 0.35), awningStripeMatRed);
+      const crossH = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.1, 0.35), awningStripeMatRed);
+      crossV.position.set(lm.x, 11.5, lm.z + 0.6);
+      crossH.position.set(lm.x, 11.5, lm.z + 0.6);
+      // Ambulance bay apron pad
+      const bayPad = new THREE.Mesh(
+        new THREE.PlaneGeometry(11, 14),
+        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.8 })
+      );
+      bayPad.rotation.x = -Math.PI / 2;
+      bayPad.position.set(-272, 0.105, 74);
+      lGroup.add(hSign, acilSign, crossV, crossH, bayPad);
+    } else if (lm.kind === 'itfaiye') {
+      const fSign = new THREE.Mesh(
+        new THREE.BoxGeometry(22, 2.6, 0.45),
+        new THREE.MeshBasicMaterial({
+          map: createFacilitySignTexture(anisotropy, 'HATAY İTFAİYESİ · 110', 'BÜYÜKŞEHİR İTFAİYE DAİRESİ', '#991b1b', '#facc15', '#ffffff'),
+        })
+      );
+      fSign.position.set(lm.x, 11.2, lm.z + 0.8);
+      for (const bx of [-11, 0, 11]) {
+        const door = new THREE.Mesh(new THREE.BoxGeometry(6.4, 5.2, 0.35), steelTrussMat);
+        door.position.set(lm.x + bx, 2.6, lm.z + 0.7);
+        lGroup.add(door);
+      }
+      const bayPad = new THREE.Mesh(
+        new THREE.PlaneGeometry(12, 14),
+        new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.8 })
+      );
+      bayPad.rotation.x = -Math.PI / 2;
+      bayPad.position.set(406, 0.105, 76);
+      lGroup.add(fSign, bayPad);
+    } else if (lm.kind === 'belediye') {
+      const bSign = new THREE.Mesh(
+        new THREE.BoxGeometry(24, 2.6, 0.45),
+        new THREE.MeshBasicMaterial({
+          map: createFacilitySignTexture(anisotropy, 'HATAY BÜYÜKŞEHİR BELEDİYESİ', 'T.C. ANTAKYA HİZMET BİNASI', '#1e3a8a', '#facc15', '#ffffff'),
+        })
+      );
+      bSign.position.set(lm.x, 16.4, lm.z + 0.8);
+      // Portico columns + courtyard fountain pool
+      for (let cx = -14; cx <= 14; cx += 7) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, 6.2, 10), stoneArcadeMat);
+        col.position.set(lm.x + cx, 3.1, lm.z + 0.2);
+        lGroup.add(col);
+      }
+      const pool = new THREE.Mesh(
+        new THREE.CylinderGeometry(4.0, 4.3, 0.45, 24),
+        new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.15, metalness: 0.35 })
+      );
+      pool.position.set(lm.x, 0.3, lm.z - 12);
+      lGroup.add(bSign, pool);
+    } else if (lm.kind === 'meclis') {
+      const mSign = new THREE.Mesh(
+        new THREE.BoxGeometry(22, 2.4, 0.45),
+        new THREE.MeshBasicMaterial({
+          map: createFacilitySignTexture(anisotropy, 'TARİHİ MECLİS BİNASI', '1938 HATAY DEVLETİ MECLİSİ', '#7c2d12', '#fde047', '#fef3c7'),
+        })
+      );
+      mSign.position.set(lm.x, 13.4, lm.z - 0.8);
+      // Classic Antakya cut-stone arcade columns along south facade facing plaza
+      for (let cx = -13; cx <= 13; cx += 6.5) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.56, 6.0, 12), stoneArcadeMat);
+        col.position.set(lm.x + cx, 3.0, lm.z - 0.4);
+        lGroup.add(col);
+      }
+      lGroup.add(mSign);
+    } else if (lm.kind === 'orman') {
+      const oSign = new THREE.Mesh(
+        new THREE.BoxGeometry(22, 2.5, 0.45),
+        new THREE.MeshBasicMaterial({
+          map: createFacilitySignTexture(anisotropy, 'ORMAN GENEL MÜDÜRLÜĞÜ', 'HATAY ORMAN BÖLGE MÜDÜRLÜĞÜ', '#14532d', '#bbf7d0', '#ffffff'),
+        })
+      );
+      oSign.position.set(lm.x, 11.4, lm.z - 1.8);
+      lGroup.add(oSign);
+      // Dedicated forestry pine grove inside Orman compound
+      const pineTrunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.9 });
+      const pineLeafMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.82 });
+      for (let t = 0; t < 12; t++) {
+        const px = lm.x - 42 + (t % 6) * 16;
+        const pz = t < 6 ? lm.z - 18 : lm.z + 14;
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.35, 3.2, 6), pineTrunkMat);
+        trunk.position.set(px, 1.6, pz);
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(2.1, 6.2, 7), pineLeafMat);
+        cone.position.set(px, 5.2, pz);
+        lGroup.add(trunk, cone);
+      }
+    } else if (lm.kind === 'karayollari') {
+      const kSign = new THREE.Mesh(
+        new THREE.BoxGeometry(24, 2.6, 0.45),
+        new THREE.MeshBasicMaterial({
+          map: createFacilitySignTexture(anisotropy, 'KARAYOLLARI GENEL MÜDÜRLÜĞÜ', 'HATAY YOL İŞLETME & BAKIM ŞUBESİ', '#ea580c', '#ffffff', '#ffffff'),
+        })
+      );
+      kSign.position.set(lm.x, 11.8, lm.z - 3.6);
+      // Highway entrance gantry arch
+      const gantryLeft = new THREE.Mesh(new THREE.BoxGeometry(0.6, 5.6, 0.6), steelTrussMat);
+      gantryLeft.position.set(lm.x - 9, 2.8, lm.z + 36);
+      const gantryRight = new THREE.Mesh(new THREE.BoxGeometry(0.6, 5.6, 0.6), steelTrussMat);
+      gantryRight.position.set(lm.x + 9, 2.8, lm.z + 36);
+      const gantryTop = new THREE.Mesh(
+        new THREE.BoxGeometry(19, 1.4, 0.5),
+        new THREE.MeshBasicMaterial({
+          map: createFacilitySignTexture(anisotropy, 'KARAYOLLARI 5. BÖLGE', 'TRAFİK & BAKIM MERKEZİ', '#1e3a8a', '#fb923c', '#ffffff'),
+        })
+      );
+      gantryTop.position.set(lm.x, 5.4, lm.z + 36);
+      lGroup.add(kSign, gantryLeft, gantryRight, gantryTop);
+    } else if (lm.kind === 'ptt_merkez' || lm.kind === 'ptt_sube') {
+      const isMerkez = lm.kind === 'ptt_merkez';
+      const pSign = new THREE.Mesh(
+        new THREE.BoxGeometry(isMerkez ? 18 : 14, 2.3, 0.45),
+        new THREE.MeshBasicMaterial({
+          map: createFacilitySignTexture(
+            anisotropy,
+            isMerkez ? 'PTT MERKEZ BİNASI' : 'PTT ŞUBESİ',
+            'POSTA · KARGO · BANKA',
+            '#facc15',
+            '#1e3a8a',
+            '#0f172a'
+          ),
+        })
+      );
+      pSign.position.set(lm.x, isMerkez ? 11.8 : 9.0, isMerkez ? lm.z + 5.2 : lm.z - 3.2);
+      const pttCanopy = new THREE.Mesh(
+        new THREE.BoxGeometry(isMerkez ? 14 : 11, 0.45, 2.4),
+        pttNavyMat
+      );
+      pttCanopy.position.set(lm.x, 3.6, isMerkez ? lm.z + 6.2 : lm.z - 4.2);
+      const postBox = new THREE.Mesh(new THREE.BoxGeometry(0.85, 1.35, 0.75), pttYellowMat);
+      postBox.position.set(lm.x + 4.5, 0.68, isMerkez ? lm.z + 7.0 : lm.z - 5.2);
+      lGroup.add(pSign, pttCanopy, postBox);
+    } else if (lm.kind === 'uzun_carsi_pazar') {
+      // Grand Car-Free Uzun Çarşı Entrance Gates (West & East) blocking vehicles cleanly while letting pedestrians stroll!
+      const gateSignMat = new THREE.MeshBasicMaterial({
+        map: createFacilitySignTexture(
+          anisotropy,
+          'TARİHİ UZUN ÇARŞI',
+          'YAYA BÖLGESİ · KUYUMCULAR & TELEFONCULAR',
+          '#7c2d12',
+          '#fbbf24',
+          '#fef3c7'
+        ),
+      });
+      for (const gx of [259, 341]) {
+        for (const gz of [-170, -160]) {
+          const pier = new THREE.Mesh(new THREE.BoxGeometry(1.5, 6.2, 1.5), stoneArcadeMat);
+          pier.position.set(gx, 3.1, gz);
+          lGroup.add(pier);
+        }
+        const archBeam = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.9, 12.2), gateSignMat);
+        archBeam.position.set(gx, 6.1, -165);
+        archBeam.rotation.y = Math.PI * 0.5;
+        lGroup.add(archBeam);
+        // Anti-car pedestrian bollards at entrance
+        for (const bz of [-168.5, -166.2, -163.8, -161.5]) {
+          const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.95, 8), steelTrussMat);
+          bollard.position.set(gx - (gx === 259 ? 1.2 : -1.2), 0.48, bz);
+          lGroup.add(bollard);
+        }
+      }
+      // Vaulted stone arcade ribs & warm hanging bazaar lanterns over pedestrian street
+      for (let ax = 266; ax <= 334; ax += 11.3) {
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.65, 28), stoneArcadeMat);
+        rib.position.set(ax, 6.7, -165);
+        const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 6), lanternGlowMat);
+        lantern.position.set(ax, 5.95, -165);
+        lGroup.add(rib, lantern);
+      }
+      // Kuyumcular, Hatay Telefoncular & Esnaf Storefront Vitrines + Awnings
+      for (const shop of UZUN_CARSI_SHOPS) {
+        const faceDir = shop.facing === 'south' ? 1 : -1;
+        const frontZ = shop.z + faceDir * (shop.d * 0.5 + 0.14);
+        const bgHex =
+          shop.subCategory === 'kuyumcu'
+            ? '#78350f'
+            : shop.subCategory === 'telefoncu'
+            ? '#0c4a6e'
+            : '#14532d';
+        const borderHex =
+          shop.subCategory === 'kuyumcu'
+            ? '#fde047'
+            : shop.subCategory === 'telefoncu'
+            ? '#38bdf8'
+            : '#fdba74';
+        const signMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(shop.w * 0.9, 1.35, 0.25),
+          new THREE.MeshBasicMaterial({ map: createSignTexture(shop.label, bgHex, borderHex, anisotropy) })
+        );
+        signMesh.position.set(shop.x, 4.35, frontZ);
+        if (faceDir < 0) signMesh.rotation.y = Math.PI;
+
+        const awningMat =
+          shop.subCategory === 'kuyumcu'
+            ? awningStripeMatGold
+            : shop.subCategory === 'telefoncu'
+            ? awningStripeMatBlue
+            : shop.awningColor === 0x15803d
+            ? awningStripeMatGreen
+            : awningStripeMatRed;
+        const awning = new THREE.Mesh(new THREE.BoxGeometry(shop.w * 0.92, 0.22, 1.85), awningMat);
+        awning.position.set(shop.x, 3.45, shop.z + faceDir * (shop.d * 0.5 + 0.85));
+        awning.rotation.x = faceDir * 0.25;
+
+        const vitrineMat =
+          shop.subCategory === 'kuyumcu'
+            ? kuyumcuVitrineMat
+            : shop.subCategory === 'telefoncu'
+            ? telefoncuVitrineMat
+            : new THREE.MeshBasicMaterial({ map: brandTextures.crates[Math.abs(Math.round(shop.x)) % 4] });
+        const vitrine = new THREE.Mesh(new THREE.PlaneGeometry(shop.w * 0.72, 2.2), vitrineMat);
+        vitrine.position.set(shop.x, 1.65, shop.z + faceDir * (shop.d * 0.5 + 0.08));
+        if (faceDir < 0) vitrine.rotation.y = Math.PI;
+        lGroup.add(signMesh, awning, vitrine);
+      }
+    } else if (lm.kind === 'hal_pazar') {
+      // Hatay Yaş Sebze Meyve Hali Main Hall Sign + Open-Air Market Shed Canopies + Colorful Produce Crates
+      const halSign = new THREE.Mesh(
+        new THREE.BoxGeometry(28, 2.8, 0.45),
+        new THREE.MeshBasicMaterial({
+          map: createFacilitySignTexture(anisotropy, 'HATAY HAL PAZARI', 'YAŞ SEBZE · MEYVE · TAZE ÜRÜN', '#15803d', '#fde047', '#ffffff'),
+        })
+      );
+      halSign.position.set(lm.x, 8.2, -184);
+      lGroup.add(halSign);
+
+      for (const rowZ of [-173, -145]) {
+        const canopy = new THREE.Mesh(new THREE.BoxGeometry(66, 0.22, 5.8), steelTrussMat);
+        canopy.position.set(-300, 3.6, rowZ);
+        lGroup.add(canopy);
+        [-326, -308, -292, -274].forEach((sx, idx) => {
+          const crateA = new THREE.Mesh(
+            new THREE.BoxGeometry(1.5, 0.9, 1.1),
+            new THREE.MeshStandardMaterial({ map: brandTextures.crates[idx % 4], roughness: 0.75 })
+          );
+          crateA.position.set(sx - 1.6, 0.55, rowZ + (rowZ < -160 ? 2.1 : -2.1));
+          const crateB = new THREE.Mesh(
+            new THREE.BoxGeometry(1.5, 0.9, 1.1),
+            new THREE.MeshStandardMaterial({ map: brandTextures.crates[(idx + 1) % 4], roughness: 0.75 })
+          );
+          crateB.position.set(sx + 1.6, 0.55, rowZ + (rowZ < -160 ? 2.1 : -2.1));
+          lGroup.add(crateA, crateB);
+        });
+      }
+    }
+
+    scene.add(lGroup);
+    buildingRefs.push({ group: lGroup, x: lm.x, z: lm.z, isTall: lm.kind === 'hastane' || lm.kind === 'belediye' });
   }
 
   // 9. Sanayi Repair & Paint Glowing Archway
@@ -4204,8 +4505,8 @@ export function buildHatayWorld(
     palmTrunks.instanceMatrix.needsUpdate = true;
     palmCrowns.instanceMatrix.needsUpdate = true;
     if (palmCrowns.instanceColor) palmCrowns.instanceColor.needsUpdate = true;
-    palmTrunks.castShadow = true;
-    palmCrowns.castShadow = true;
+    palmTrunks.castShadow = !isMobileDevice;
+    palmCrowns.castShadow = !isMobileDevice;
     palmTrunks.computeBoundingSphere();
     palmCrowns.computeBoundingSphere();
     scene.add(palmTrunks, palmCrowns);
@@ -4244,8 +4545,8 @@ export function buildHatayWorld(
     oliveTrunks.instanceMatrix.needsUpdate = true;
     oliveCrowns.instanceMatrix.needsUpdate = true;
     if (oliveCrowns.instanceColor) oliveCrowns.instanceColor.needsUpdate = true;
-    oliveTrunks.castShadow = true;
-    oliveCrowns.castShadow = true;
+    oliveTrunks.castShadow = !isMobileDevice;
+    oliveCrowns.castShadow = !isMobileDevice;
     oliveTrunks.computeBoundingSphere();
     oliveCrowns.computeBoundingSphere();
     scene.add(oliveTrunks, oliveCrowns);
@@ -4284,8 +4585,8 @@ export function buildHatayWorld(
     shadeTrunks.instanceMatrix.needsUpdate = true;
     shadeCrowns.instanceMatrix.needsUpdate = true;
     if (shadeCrowns.instanceColor) shadeCrowns.instanceColor.needsUpdate = true;
-    shadeTrunks.castShadow = true;
-    shadeCrowns.castShadow = true;
+    shadeTrunks.castShadow = !isMobileDevice;
+    shadeCrowns.castShadow = !isMobileDevice;
     shadeTrunks.computeBoundingSphere();
     shadeCrowns.computeBoundingSphere();
     scene.add(shadeTrunks, shadeCrowns);
@@ -4404,7 +4705,7 @@ export function buildHatayWorld(
     });
     for (const im of [gPostInst, gRoofInst, gTableInst]) {
       im.instanceMatrix.needsUpdate = true;
-      im.castShadow = true;
+      im.castShadow = !isMobileDevice;
       im.receiveShadow = true;
       im.computeBoundingSphere();
       scene.add(im);
@@ -4729,18 +5030,18 @@ export function buildHatayWorld(
     cullableProps.push({ group: sg, x: ts.x, z: ts.z, isTall: false });
   }
 
-  // 17. Citywide Streetlight Poles & Warm Illuminated Globes (InstancedMesh across 2 km streets)
+  // 17. Citywide Streetlight Poles & Warm Illuminated Globes (InstancedMesh across 2.3 km streets)
   const streetLampPositions: StreetLampPos[] = [];
   for (const xr of xRoads) {
-    if (Math.abs(xr.coord) > 650) continue;
-    for (let sx = -760; sx <= 760; sx += 52) {
+    if (Math.abs(xr.coord) > 960) continue;
+    for (let sx = -960; sx <= 960; sx += 64) {
       if (sx > -20 && sx < 8) continue;
-      streetLampPositions.push({ x: sx, z: xr.coord + (sx % 104 === 0 ? xr.halfWidth + 1.0 : -(xr.halfWidth + 1.0)) });
+      streetLampPositions.push({ x: sx, z: xr.coord + (sx % 128 === 0 ? xr.halfWidth + 1.0 : -(xr.halfWidth + 1.0)) });
     }
   }
   for (const zr of zRoads) {
-    if (Math.abs(zr.coord) > 680) continue;
-    for (let sz = -720; sz <= 720; sz += 64) {
+    if (Math.abs(zr.coord) > 960) continue;
+    for (let sz = -900; sz <= 900; sz += 72) {
       let nearInter = false;
       for (const xr of xRoads) {
         if (Math.abs(sz - xr.coord) < 14) {
@@ -4749,7 +5050,7 @@ export function buildHatayWorld(
         }
       }
       if (nearInter) continue;
-      streetLampPositions.push({ x: zr.coord + (sz % 128 === 0 ? zr.halfWidth + 1.0 : -(zr.halfWidth + 1.0)), z: sz });
+      streetLampPositions.push({ x: zr.coord + (sz % 144 === 0 ? zr.halfWidth + 1.0 : -(zr.halfWidth + 1.0)), z: sz });
     }
   }
 
@@ -4786,6 +5087,7 @@ export function buildHatayWorld(
     skyMat,
     skyDome,
     turkishFlagMesh,
+    turkishFlagMeshes,
     riverWaterMesh,
     seaWaterMesh,
     waterfallMesh,
@@ -4803,4 +5105,27 @@ export function buildHatayWorld(
     homeTvScreen,
   };
 }
+
+export function resetModelCaches(): void {
+  cachedCharGeos = null;
+  cachedCharMats.clear();
+  cachedCharShadowMat = null;
+  cachedVehicleKinds.clear();
+  sharedVehicleGlassMat = null;
+  sharedVehicleChromeMat = null;
+  sharedVehicleTireMat = null;
+  sharedVehicleCaliperMat = null;
+  sharedVehicleHeadLightMat = null;
+  sharedVehicleTailLightMat = null;
+  sharedVehicleWellMat = null;
+  sharedCabinInteriorMat = null;
+  sharedDriverSkinMat = null;
+  sharedDriverHairMat = null;
+  sharedDriverCivTorsoMat = null;
+  sharedDriverCopTorsoMat = null;
+  sharedDriverPlayerTorsoMat = null;
+  sharedWheelGeos = null;
+  sharedArchMats = null;
+}
+
 

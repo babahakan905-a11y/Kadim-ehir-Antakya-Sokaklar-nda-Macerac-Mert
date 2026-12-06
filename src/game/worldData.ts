@@ -64,7 +64,7 @@ export interface FastTravelPoint {
   label: string;
   subtitle: string;
   toastLabel: string;
-  category: 'market' | 'street';
+  category: 'market' | 'landmark' | 'street';
   x: number;
   z: number;
   yaw: number;
@@ -112,7 +112,7 @@ export interface VehicleSpec {
   id: string;
   name: string;
   plate: string;
-  kind: 'sahin' | 'taksi' | 'dolmus' | 'turbo' | 'polis' | 'trafik_polisi';
+  kind: 'sahin' | 'taksi' | 'dolmus' | 'turbo' | 'polis' | 'trafik_polisi' | 'ambulans' | 'itfaiye';
   maxSpeed: number;
   accel: number;
   turnSpeed: number;
@@ -122,6 +122,31 @@ export interface VehicleSpec {
   accentColor: number;
   length: number;
   width: number;
+}
+
+export type CivicLandmarkKind =
+  | 'hastane'
+  | 'itfaiye'
+  | 'orman'
+  | 'karayollari'
+  | 'belediye'
+  | 'meclis'
+  | 'ptt_merkez'
+  | 'ptt_sube'
+  | 'uzun_carsi_pazar'
+  | 'hal_pazar';
+
+export interface CivicLandmarkDef {
+  id: string;
+  kind: CivicLandmarkKind;
+  name: string;
+  signLabel: string;
+  x: number;
+  z: number;
+  /** Compound bounding half-width & half-depth kept strictly free of road overlap & procedural props */
+  compoundHw: number;
+  compoundHd: number;
+  hasTurkishFlag?: boolean;
 }
 
 export interface CafeSeatDef {
@@ -289,16 +314,16 @@ export interface GradePassDef {
   crossCoord: number;
 }
 
-// Expanded ~2 Kilometer Antakya & Hatay Metropolis (1,800m x 1,800m playable + vast Mediterranean & mountain horizon)
-export const WORLD_MIN_X = -900;
-export const WORLD_MAX_X = 900;
-export const WORLD_MIN_Z = -900;
-export const WORLD_MAX_Z = 900;
+// Expanded ~2.3 Kilometer Antakya & Hatay Metropolis (2,300m x 2,300m playable + vast Mediterranean & mountain horizon)
+export const WORLD_MIN_X = -1150;
+export const WORLD_MAX_X = 1150;
+export const WORLD_MIN_Z = -1150;
+export const WORLD_MAX_Z = 1150;
 export const RIVER_X_MIN = -14;
 export const RIVER_X_MAX = 2;
 export const RIVER_CENTER_X = (RIVER_X_MIN + RIVER_X_MAX) * 0.5; // -6
-export const SEA_X_START = -915; // Antakya Batı Akdeniz sahil sınırı (x < -915)
-export const MOUNTAIN_X_START = 840; // Habibi Neccar / Amanos foothills east of x = 840
+export const SEA_X_START = -1140; // Antakya Batı Akdeniz sahil sınırı (x < -1140)
+export const MOUNTAIN_X_START = 1040; // Habibi Neccar / Amanos foothills east of x = 1040
 
 export const PLAYER_SPAWN: { x: number; z: number; yaw: number } = {
   x: 26.8,
@@ -313,6 +338,7 @@ export const KARAKOL_SPAWN: { x: number; z: number; yaw: number } = {
 };
 
 const BRIDGE_Z_CENTERS: { id: string; name: string; zCenter: number; halfWidth: number }[] = [
+  { id: 'iskenderun_kuzey_kopru', name: 'Kuzey Çevre Yolu Köprüsü', zCenter: -940, halfWidth: 5.8 },
   { id: 'serinyol_kuzey_kopru', name: 'Serinyol Kuzey Köprüsü', zCenter: -780, halfWidth: 5.6 },
   { id: 'odabasi_kopru', name: 'Odabaşı Bulvar Köprüsü', zCenter: -620, halfWidth: 5.6 },
   { id: 'guzelburc_kopru', name: 'Güzelburç Çevreyolu Köprüsü', zCenter: -460, halfWidth: 5.8 },
@@ -328,6 +354,7 @@ const BRIDGE_Z_CENTERS: { id: string; name: string; zCenter: number; halfWidth: 
   { id: 'turunclu_kopru', name: 'Turunçlu Bulvar Köprüsü', zCenter: 460, halfWidth: 5.8 },
   { id: 'harbiye_guney_kopru', name: 'Harbiye Güney Köprüsü', zCenter: 620, halfWidth: 5.6 },
   { id: 'yayladagi_kopru', name: 'Yayladağı Çıkış Köprüsü', zCenter: 780, halfWidth: 5.6 },
+  { id: 'samandag_guney_kopru', name: 'Güney Çevre Yolu Köprüsü', zCenter: 940, halfWidth: 5.8 },
 ];
 
 export const BRIDGES: BridgeSpec[] = BRIDGE_Z_CENTERS.map((b) => ({
@@ -338,40 +365,44 @@ export const BRIDGES: BridgeSpec[] = BRIDGE_Z_CENTERS.map((b) => ({
 }));
 
 export const ROADS: RoadSegment[] = [
-  // East-West Major Boulevards (15 wide avenues spanning ~1.7 km West -> East)
-  { name: 'Serinyol Kuzey Çevreyolu', axis: 'x', coord: -780, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 70 },
-  { name: 'Odabaşı Atatürk Bulvarı', axis: 'x', coord: -620, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 70 },
-  { name: 'Güzelburç Bulvarı', axis: 'x', coord: -460, min: -870, max: 830, halfWidth: 5.8, speedLimitKmh: 70 },
-  { name: 'Aksaray Caddesi', axis: 'x', coord: -320, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Küçükdalyan Bulvarı', axis: 'x', coord: -210, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Kuzey Çevreyolu Caddesi', axis: 'x', coord: -120, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 70 },
-  { name: 'Cumhuriyet Bulvarı', axis: 'x', coord: -60, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 30 },
-  { name: 'Atatürk Caddesi', axis: 'x', coord: 0, min: -870, max: 830, halfWidth: 6.0, speedLimitKmh: 50 },
-  { name: 'Harbiye Caddesi', axis: 'x', coord: 60, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Defne Bulvarı', axis: 'x', coord: 120, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Çekmece Bulvarı', axis: 'x', coord: 210, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Subaşı Caddesi', axis: 'x', coord: 320, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Turunçlu Bulvarı', axis: 'x', coord: 460, min: -870, max: 830, halfWidth: 5.8, speedLimitKmh: 70 },
-  { name: 'Defne Güney Caddesi', axis: 'x', coord: 620, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Yayladağı Bulvarı', axis: 'x', coord: 780, min: -870, max: 830, halfWidth: 5.6, speedLimitKmh: 70 },
+  // East-West Major Boulevards (17 wide avenues spanning ~2.06 km West -> East)
+  { name: 'Hatay Kuzey Çevre Yolu', axis: 'x', coord: -940, min: -1040, max: 1020, halfWidth: 5.8, speedLimitKmh: 70 },
+  { name: 'Serinyol Kuzey Çevreyolu', axis: 'x', coord: -780, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 70 },
+  { name: 'Odabaşı Atatürk Bulvarı', axis: 'x', coord: -620, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 70 },
+  { name: 'Güzelburç Bulvarı', axis: 'x', coord: -460, min: -1040, max: 1020, halfWidth: 5.8, speedLimitKmh: 70 },
+  { name: 'Aksaray Caddesi', axis: 'x', coord: -320, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Küçükdalyan Bulvarı', axis: 'x', coord: -210, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Kuzey Çevreyolu Caddesi', axis: 'x', coord: -120, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 70 },
+  { name: 'Cumhuriyet Bulvarı', axis: 'x', coord: -60, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 30 },
+  { name: 'Atatürk Caddesi', axis: 'x', coord: 0, min: -1040, max: 1020, halfWidth: 6.0, speedLimitKmh: 50 },
+  { name: 'Harbiye Caddesi', axis: 'x', coord: 60, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Defne Bulvarı', axis: 'x', coord: 120, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Çekmece Bulvarı', axis: 'x', coord: 210, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Subaşı Caddesi', axis: 'x', coord: 320, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Turunçlu Bulvarı', axis: 'x', coord: 460, min: -1040, max: 1020, halfWidth: 5.8, speedLimitKmh: 70 },
+  { name: 'Defne Güney Caddesi', axis: 'x', coord: 620, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Yayladağı Bulvarı', axis: 'x', coord: 780, min: -1040, max: 1020, halfWidth: 5.6, speedLimitKmh: 70 },
+  { name: 'Samandağ Güney Çevre Yolu', axis: 'x', coord: 940, min: -1040, max: 1020, halfWidth: 5.8, speedLimitKmh: 70 },
 
-  // North-South Avenues (16 wide avenues spanning ~1.72 km North -> South)
-  { name: 'Akdeniz Sahil Kordonu', axis: 'z', coord: -820, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Kurtuluş Caddesi', axis: 'z', coord: -660, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 70 },
-  { name: 'Turunçlu Batı Caddesi', axis: 'z', coord: -500, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Çekmece Ana Caddesi', axis: 'z', coord: -360, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Sümerler Bulvarı', axis: 'z', coord: -240, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Hürriyet Caddesi', axis: 'z', coord: -146, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Otogar Bulvarı', axis: 'z', coord: -92, min: -860, max: 860, halfWidth: 5.4, speedLimitKmh: 50 },
-  { name: 'Asi Kordon Caddesi', axis: 'z', coord: -36, min: -860, max: 860, halfWidth: 5.5, speedLimitKmh: 50 },
-  { name: 'Volkan Caddesi', axis: 'z', coord: 20, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Hakan Sokak', axis: 'z', coord: 82, min: -860, max: 860, halfWidth: 5.4, speedLimitKmh: 30 },
-  { name: 'Deniz Bulvarı', axis: 'z', coord: 138, min: -860, max: 860, halfWidth: 5.2, speedLimitKmh: 50 },
-  { name: 'Kışlasaray Bulvarı', axis: 'z', coord: 240, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Akasya Mahallesi Yolu', axis: 'z', coord: 360, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 50 },
-  { name: 'Esentepe Caddesi', axis: 'z', coord: 500, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 70 },
-  { name: 'Narlıca Doğu Bulvarı', axis: 'z', coord: 660, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 70 },
-  { name: 'Habibi Neccar Çevreyolu', axis: 'z', coord: 800, min: -860, max: 860, halfWidth: 5.6, speedLimitKmh: 70 },
+  // North-South Avenues (18 wide avenues spanning ~2.04 km North -> South)
+  { name: 'Samandağ Sahil Bulvarı', axis: 'z', coord: -960, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 70 },
+  { name: 'Akdeniz Sahil Kordonu', axis: 'z', coord: -820, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Kurtuluş Caddesi', axis: 'z', coord: -660, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 70 },
+  { name: 'Turunçlu Batı Caddesi', axis: 'z', coord: -500, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Çekmece Ana Caddesi', axis: 'z', coord: -360, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Sümerler Bulvarı', axis: 'z', coord: -240, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Hürriyet Caddesi', axis: 'z', coord: -146, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Otogar Bulvarı', axis: 'z', coord: -92, min: -1020, max: 1020, halfWidth: 5.4, speedLimitKmh: 50 },
+  { name: 'Asi Kordon Caddesi', axis: 'z', coord: -36, min: -1020, max: 1020, halfWidth: 5.5, speedLimitKmh: 50 },
+  { name: 'Volkan Caddesi', axis: 'z', coord: 20, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Hakan Sokak', axis: 'z', coord: 82, min: -1020, max: 1020, halfWidth: 5.4, speedLimitKmh: 30 },
+  { name: 'Deniz Bulvarı', axis: 'z', coord: 138, min: -1020, max: 1020, halfWidth: 5.2, speedLimitKmh: 50 },
+  { name: 'Kışlasaray Bulvarı', axis: 'z', coord: 240, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Akasya Mahallesi Yolu', axis: 'z', coord: 360, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 50 },
+  { name: 'Esentepe Caddesi', axis: 'z', coord: 500, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 70 },
+  { name: 'Narlıca Doğu Bulvarı', axis: 'z', coord: 660, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 70 },
+  { name: 'Habibi Neccar Çevreyolu', axis: 'z', coord: 800, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 70 },
+  { name: 'Amanos Orman Yolu', axis: 'z', coord: 960, min: -1020, max: 1020, halfWidth: 5.6, speedLimitKmh: 70 },
 ];
 
 export const TRAFFIC_INTERSECTIONS: TrafficIntersectionDef[] = [
@@ -399,8 +430,8 @@ export const TRAFFIC_INTERSECTIONS: TrafficIntersectionDef[] = [
 ];
 
 export const ALL_ROAD_CROSSINGS: TrafficIntersectionDef[] = (() => {
-  const xs = [-820, -660, -500, -360, -240, -146, -92, -36, 20, 82, 138, 240, 360, 500, 660, 800];
-  const zs = [-780, -620, -460, -320, -210, -120, -60, 0, 60, 120, 210, 320, 460, 620, 780];
+  const xs = [-960, -820, -660, -500, -360, -240, -146, -92, -36, 20, 82, 138, 240, 360, 500, 660, 800, 960];
+  const zs = [-940, -780, -620, -460, -320, -210, -120, -60, 0, 60, 120, 210, 320, 460, 620, 780, 940];
   const list: TrafficIntersectionDef[] = [];
   for (const x of xs) {
     for (const z of zs) {
@@ -561,6 +592,36 @@ export const VEHICLE_SPECS: Record<VehicleSpec['kind'], VehicleSpec> = {
     accentColor: 0x0369a1,
     length: 4.4,
     width: 1.95,
+  },
+  ambulans: {
+    id: 'ambulans',
+    name: '112 Hatay Acil Ambulans',
+    plate: '31 ACL 112',
+    kind: 'ambulans',
+    maxSpeed: 41,
+    accel: 28,
+    turnSpeed: 2.3,
+    grip: 6.8,
+    maxHp: 210,
+    bodyColor: 0xffffff,
+    accentColor: 0xdc2626,
+    length: 5.4,
+    width: 2.2,
+  },
+  itfaiye: {
+    id: 'itfaiye',
+    name: '110 Hatay İtfaiyesi',
+    plate: '31 ITF 110',
+    kind: 'itfaiye',
+    maxSpeed: 37,
+    accel: 22,
+    turnSpeed: 1.95,
+    grip: 6.6,
+    maxHp: 320,
+    bodyColor: 0xc92a2a,
+    accentColor: 0xf8fafc,
+    length: 6.6,
+    width: 2.45,
   },
 };
 
@@ -869,6 +930,266 @@ export const FAST_TRAVEL_POINTS: FastTravelPoint[] = [
     z: 75.5,
     yaw: 0,
   },
+  {
+    id: 'asi_nehri',
+    label: 'Asi Nehri Kordonu',
+    subtitle: 'Tarihi Köprübaşı · Nehir Seyir',
+    toastLabel: 'Asi Nehri Kordonu',
+    category: 'street',
+    x: -20.2,
+    z: 21.5,
+    yaw: Math.PI * 0.5,
+  },
+  {
+    id: 'hastane',
+    label: 'Hatay Hastane (112)',
+    subtitle: 'Eğitim ve Araştırma · Acil',
+    toastLabel: 'Hatay Eğitim ve Araştırma Hastanesi',
+    category: 'landmark',
+    x: -300,
+    z: 72,
+    yaw: 0,
+  },
+  {
+    id: 'itfaiye',
+    label: 'Hatay İtfaiye (110)',
+    subtitle: 'Büyükşehir İtfaiye İstasyonu',
+    toastLabel: 'Hatay Büyükşehir İtfaiye İstasyonu',
+    category: 'landmark',
+    x: 430,
+    z: 74,
+    yaw: 0,
+  },
+  {
+    id: 'belediye_binasi',
+    label: 'Belediye Binası',
+    subtitle: 'Hatay Büyükşehir Belediyesi',
+    toastLabel: 'Hatay Büyükşehir Belediyesi',
+    category: 'landmark',
+    x: 302,
+    z: 72,
+    yaw: 0,
+  },
+  {
+    id: 'tarihi_meclis',
+    label: 'Tarihi Meclis Binası',
+    subtitle: '1938 Hatay Devleti Meclisi',
+    toastLabel: 'Tarihi Hatay Devleti Meclis Binası',
+    category: 'landmark',
+    x: 300,
+    z: -72,
+    yaw: Math.PI,
+  },
+  {
+    id: 'orman_gen_md',
+    label: 'Orman Gen. Müdürlüğü',
+    subtitle: 'Amanos Etekleri · Orman Bölge',
+    toastLabel: 'Hatay Orman Genel Müdürlüğü',
+    category: 'landmark',
+    x: 880,
+    z: -72,
+    yaw: Math.PI,
+  },
+  {
+    id: 'karayollari_gen_md',
+    label: 'Karayolları Gen. Md.',
+    subtitle: 'Kuzey Çevre · Yol İşletme',
+    toastLabel: 'Karayolları Genel Müdürlüğü',
+    category: 'landmark',
+    x: 580,
+    z: -242,
+    yaw: Math.PI,
+  },
+  {
+    id: 'ptt_merkez',
+    label: 'PTT Merkez Binası',
+    subtitle: 'Antakya Ana Posta & Kargo',
+    toastLabel: 'PTT Antakya Merkez Binası',
+    category: 'landmark',
+    x: 188,
+    z: -142,
+    yaw: Math.PI,
+  },
+  {
+    id: 'ptt_sube',
+    label: 'PTT Şubesi',
+    subtitle: 'Sümerler & Hürriyet Şubesi',
+    toastLabel: 'PTT Sümerler Şubesi',
+    category: 'landmark',
+    x: -193,
+    z: 74,
+    yaw: 0,
+  },
+  {
+    id: 'uzun_carsi_pazar',
+    label: 'Uzun Çarşı (Yaya)',
+    subtitle: 'Kuyumcular · Telefoncular · Esnaf',
+    toastLabel: 'Uzun Çarşı · Trafiğe Kapalı Yaya Alanı',
+    category: 'landmark',
+    x: 264,
+    z: -165,
+    yaw: Math.PI * 0.5,
+  },
+  {
+    id: 'hal_pazar',
+    label: 'Hatay Hal Pazar',
+    subtitle: 'Yaş Sebze Meyve Hali & Pazar',
+    toastLabel: 'Hatay Yaş Sebze Meyve Hali & Pazar',
+    category: 'landmark',
+    x: -300,
+    z: -158,
+    yaw: Math.PI,
+  },
+];
+
+// =========================================================================
+// OFF-ROAD CIVIC LANDMARKS, PEDESTRIAN UZUN ÇARŞI & HAL PAZAR (ZERO TRAFFIC JAMS)
+// =========================================================================
+export const CIVIC_LANDMARKS: CivicLandmarkDef[] = [
+  {
+    id: 'landmark_hastane',
+    kind: 'hastane',
+    name: 'Hatay Eğitim ve Araştırma Hastanesi',
+    signLabel: 'HATAY EĞİTİM VE ARAŞTIRMA HASTANESİ · ACİL 112',
+    x: -300,
+    z: 90,
+    compoundHw: 50,
+    compoundHd: 23,
+    hasTurkishFlag: true,
+  },
+  {
+    id: 'landmark_itfaiye',
+    kind: 'itfaiye',
+    name: 'Hatay Büyükşehir İtfaiyesi',
+    signLabel: 'HATAY BÜYÜKŞEHİR İTFAİYESİ · 110',
+    x: 430,
+    z: 90,
+    compoundHw: 56,
+    compoundHd: 23,
+    hasTurkishFlag: true,
+  },
+  {
+    id: 'landmark_belediye',
+    kind: 'belediye',
+    name: 'Hatay Büyükşehir Belediyesi',
+    signLabel: 'T.C. HATAY BÜYÜKŞEHİR BELEDİYESİ',
+    x: 302,
+    z: 90,
+    compoundHw: 48,
+    compoundHd: 23,
+    hasTurkishFlag: true,
+  },
+  {
+    id: 'landmark_meclis',
+    kind: 'meclis',
+    name: 'Tarihi Hatay Meclis Binası',
+    signLabel: 'TARİHİ HATAY DEVLETİ MECLİS BİNASI · 1938',
+    x: 300,
+    z: -90,
+    compoundHw: 48,
+    compoundHd: 23,
+    hasTurkishFlag: true,
+  },
+  {
+    id: 'landmark_orman',
+    kind: 'orman',
+    name: 'Orman Genel Müdürlüğü',
+    signLabel: 'T.C. ORMAN GENEL MÜDÜRLÜĞÜ · HATAY BÖLGE',
+    x: 880,
+    z: -90,
+    compoundHw: 64,
+    compoundHd: 23,
+    hasTurkishFlag: true,
+  },
+  {
+    id: 'landmark_karayollari',
+    kind: 'karayollari',
+    name: 'Karayolları Genel Müdürlüğü',
+    signLabel: 'T.C. KARAYOLLARI GENEL MÜDÜRLÜĞÜ · HATAY ŞUBE',
+    x: 580,
+    z: -265,
+    compoundHw: 68,
+    compoundHd: 46,
+    hasTurkishFlag: true,
+  },
+  {
+    id: 'landmark_ptt_merkez',
+    kind: 'ptt_merkez',
+    name: 'PTT Antakya Merkez Binası',
+    signLabel: 'PTT MERKEZ · ANTAKYA BAŞMÜDÜRLÜK',
+    x: 188,
+    z: -165,
+    compoundHw: 42,
+    compoundHd: 38,
+    hasTurkishFlag: false,
+  },
+  {
+    id: 'landmark_ptt_sube',
+    kind: 'ptt_sube',
+    name: 'PTT Sümerler Şubesi',
+    signLabel: 'PTT ŞUBESİ · SÜMERLER',
+    x: -193,
+    z: 90,
+    compoundHw: 38,
+    compoundHd: 23,
+    hasTurkishFlag: false,
+  },
+  {
+    id: 'landmark_uzun_carsi_pazar',
+    kind: 'uzun_carsi_pazar',
+    name: 'Tarihi Uzun Çarşı (Yaya Bölgesi)',
+    signLabel: 'TARİHİ UZUN ÇARŞI · KUYUMCULAR & TELEFONCULAR',
+    x: 300,
+    z: -165,
+    compoundHw: 52,
+    compoundHd: 39,
+    hasTurkishFlag: true,
+  },
+  {
+    id: 'landmark_hal_pazar',
+    kind: 'hal_pazar',
+    name: 'Hatay Yaş Sebze Meyve Hali & Pazar',
+    signLabel: 'HATAY YAŞ SEBZE VE MEYVE HALİ · SEMT PAZARI',
+    x: -300,
+    z: -165,
+    compoundHw: 52,
+    compoundHd: 39,
+    hasTurkishFlag: false,
+  },
+];
+
+export interface UzunCarsiShopMeta {
+  id: string;
+  label: string;
+  subCategory: 'kuyumcu' | 'telefoncu' | 'esnaf';
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  h: number;
+  facing: 'south' | 'north';
+  wallColor: number;
+  awningColor: number;
+}
+
+export const UZUN_CARSI_SHOPS: UzunCarsiShopMeta[] = [
+  // North Row (facing South onto car-free pedestrian arcade at z = -165)
+  { id: 'uc_kuyumcu_1', label: 'ALTINEL KUYUMCULUK', subCategory: 'kuyumcu', x: 272, z: -184, w: 12, d: 10, h: 6.8, facing: 'south', wallColor: 0xe7d7be, awningColor: 0xb45309 },
+  { id: 'uc_tel_1', label: 'HATAY CEP & İLETİŞİM', subCategory: 'telefoncu', x: 286, z: -184, w: 12, d: 10, h: 6.8, facing: 'south', wallColor: 0xdbeafe, awningColor: 0x0369a1 },
+  { id: 'uc_baharat', label: 'UZUN ÇARŞI BAHARAT & ZAHTER', subCategory: 'esnaf', x: 300, z: -184, w: 12, d: 10, h: 6.8, facing: 'south', wallColor: 0xf3e4c8, awningColor: 0x9c4221 },
+  { id: 'uc_kuyumcu_2', label: 'ASİ SARRAF & KUYUMCU', subCategory: 'kuyumcu', x: 314, z: -184, w: 12, d: 10, h: 6.8, facing: 'south', wallColor: 0xe7d7be, awningColor: 0xd97706 },
+  { id: 'uc_tel_2', label: 'ANTAKYA TELEFONCU GSM', subCategory: 'telefoncu', x: 328, z: -184, w: 12, d: 10, h: 6.8, facing: 'south', wallColor: 0xe0f2fe, awningColor: 0x0284c7 },
+  // South Row (facing North onto car-free pedestrian arcade at z = -165)
+  { id: 'uc_kuyumcu_3', label: 'HATAY ALTIN KUYUMCUSU', subCategory: 'kuyumcu', x: 272, z: -146, w: 12, d: 10, h: 6.8, facing: 'north', wallColor: 0xe7d7be, awningColor: 0xb45309 },
+  { id: 'uc_tel_3', label: '31 HATAY MOBİL TELEFON', subCategory: 'telefoncu', x: 286, z: -146, w: 12, d: 10, h: 6.8, facing: 'north', wallColor: 0xdbeafe, awningColor: 0x1d4ed8 },
+  { id: 'uc_sabun', label: 'DEFNE SABUN & HEDİYELİK', subCategory: 'esnaf', x: 300, z: -146, w: 12, d: 10, h: 6.8, facing: 'north', wallColor: 0xecfccb, awningColor: 0x15803d },
+  { id: 'uc_kunefe_esnaf', label: 'ÇARŞI ÇAY & KÜNEFE OCAĞI', subCategory: 'esnaf', x: 314, z: -146, w: 12, d: 10, h: 6.8, facing: 'north', wallColor: 0xfde68a, awningColor: 0xb91c1c },
+  { id: 'uc_bakir', label: 'ANTAKYA BAKIR & İŞYERİ', subCategory: 'esnaf', x: 328, z: -146, w: 12, d: 10, h: 6.8, facing: 'north', wallColor: 0xfed7aa, awningColor: 0x7c2d12 },
+];
+
+export const EMERGENCY_PARKED_SPOTS: { kind: 'ambulans' | 'itfaiye'; x: number; z: number; yaw: number }[] = [
+  { kind: 'ambulans', x: -272, z: 74, yaw: 0 },
+  { kind: 'itfaiye', x: 406, z: 76, yaw: Math.PI },
 ];
 
 // =========================================================================
@@ -1755,13 +2076,213 @@ const CORE_BUILDINGS: BuildingCollider[] = [
     color: 0x38bdf8,
     roofColor: 0x1e3a8a,
   },
+
+  // =========================================================================
+  // HATAY KAMU KURUMLARI, HASTANE, İTFAİYE, PTT, UZUN ÇARŞI & HAL PAZAR
+  // =========================================================================
+  {
+    id: 'hastane_ana_bina',
+    x: -300,
+    z: 100,
+    w: 44,
+    d: 18,
+    h: 16.0,
+    kind: 'modern_plaza',
+    label: 'HATAY EĞİTİM VE ARAŞTIRMA HASTANESİ',
+    color: 0xf8fafc,
+    roofColor: 0xdc2626,
+  },
+  {
+    id: 'hastane_acil_kanat',
+    x: -300,
+    z: 84,
+    w: 18,
+    d: 9,
+    h: 5.5,
+    kind: 'shop',
+    label: 'ACİL SERVİS · 112',
+    color: 0xfef2f2,
+    roofColor: 0xb91c1c,
+  },
+  {
+    id: 'itfaiye_istasyon',
+    x: 430,
+    z: 100,
+    w: 38,
+    d: 18,
+    h: 10.0,
+    kind: 'sanayi',
+    label: 'HATAY BÜYÜKŞEHİR İTFAİYESİ · 110',
+    color: 0xdc2626,
+    roofColor: 0x991b1b,
+  },
+  {
+    id: 'itfaiye_kule',
+    x: 454,
+    z: 100,
+    w: 6,
+    d: 6,
+    h: 20.0,
+    kind: 'monument',
+    label: 'İTFAİYE GÖZETLEME KULESİ',
+    color: 0xf8fafc,
+    roofColor: 0xb91c1c,
+  },
+  {
+    id: 'belediye_ana_bina',
+    x: 302,
+    z: 100,
+    w: 44,
+    d: 18,
+    h: 15.5,
+    kind: 'modern_plaza',
+    label: 'HATAY BÜYÜKŞEHİR BELEDİYESİ',
+    color: 0xf1ebd9,
+    roofColor: 0x1e3a8a,
+  },
+  {
+    id: 'tarihi_meclis_bina',
+    x: 300,
+    z: -100,
+    w: 36,
+    d: 18,
+    h: 12.5,
+    kind: 'carsi',
+    label: 'TARİHİ HATAY MECLİS BİNASI · 1938',
+    color: 0xefe3ca,
+    roofColor: 0x9a3412,
+  },
+  {
+    id: 'orman_gen_md_bina',
+    x: 880,
+    z: -100,
+    w: 36,
+    d: 16,
+    h: 10.5,
+    kind: 'modern_plaza',
+    label: 'ORMAN GENEL MÜDÜRLÜĞÜ',
+    color: 0xecfdf5,
+    roofColor: 0x15803d,
+  },
+  {
+    id: 'orman_gozetleme_kule',
+    x: 908,
+    z: -100,
+    w: 6,
+    d: 6,
+    h: 18.0,
+    kind: 'gazebo',
+    label: 'YANGIN GÖZETLEME KULESİ',
+    color: 0x92400e,
+    roofColor: 0x166534,
+  },
+  {
+    id: 'karayollari_ana_bina',
+    x: 580,
+    z: -278,
+    w: 38,
+    d: 18,
+    h: 10.8,
+    kind: 'modern_plaza',
+    label: 'KARAYOLLARI GENEL MÜDÜRLÜĞÜ',
+    color: 0xf8fafc,
+    roofColor: 0xea580c,
+  },
+  {
+    id: 'karayollari_hangar',
+    x: 612,
+    z: -254,
+    w: 16,
+    d: 12,
+    h: 7.2,
+    kind: 'sanayi',
+    label: 'KARAYOLLARI BAKIM HANGARI',
+    color: 0xfdba74,
+    roofColor: 0x1e293b,
+  },
+  {
+    id: 'ptt_merkez_bina',
+    x: 188,
+    z: -168,
+    w: 28,
+    d: 16,
+    h: 11.2,
+    kind: 'modern_plaza',
+    label: 'PTT MERKEZ BİNASI · ANTAKYA',
+    color: 0xfef08a,
+    roofColor: 0x1e3a8a,
+  },
+  {
+    id: 'ptt_sube_bina',
+    x: -193,
+    z: 94,
+    w: 22,
+    d: 14,
+    h: 8.4,
+    kind: 'shop',
+    label: 'PTT ŞUBESİ · SÜMERLER',
+    color: 0xfef08a,
+    roofColor: 0x1e40af,
+  },
+  // Uzun Çarşı (Yaya Çarşısı) Shops Colliders — pedestrian avenue between z=-179 and z=-151 is 100% open!
+  ...UZUN_CARSI_SHOPS.map((s) => ({
+    id: s.id,
+    x: s.x,
+    z: s.z,
+    w: s.w,
+    d: s.d,
+    h: s.h,
+    kind: 'carsi' as const,
+    label: s.label,
+    color: s.wallColor,
+    roofColor: s.awningColor,
+  })),
+  // Hal Pazar — off-road Market Hall + Produce Stalls with spacious 18m center pedestrian aisle
+  {
+    id: 'hal_ana_bina',
+    x: -300,
+    z: -190,
+    w: 64,
+    d: 11,
+    h: 7.6,
+    kind: 'sanayi',
+    label: 'HATAY YAŞ SEBZE VE MEYVE HALİ',
+    color: 0xf1f5f9,
+    roofColor: 0x15803d,
+  },
+  ...[-326, -308, -292, -274].flatMap((sx, idx) => [
+    {
+      id: `hal_tezgah_n_${idx}`,
+      x: sx,
+      z: -173,
+      w: 7.4,
+      d: 3.4,
+      h: 2.8,
+      kind: 'shop' as const,
+      label: idx % 2 === 0 ? 'SEBZE TEZGAHI' : 'MEYVE TEZGAHI',
+      color: 0xfef3c7,
+      roofColor: idx % 2 === 0 ? 0x16a34a : 0xea580c,
+    },
+    {
+      id: `hal_tezgah_s_${idx}`,
+      x: sx,
+      z: -145,
+      w: 7.4,
+      d: 3.4,
+      h: 2.8,
+      kind: 'shop' as const,
+      label: idx % 2 === 0 ? 'HATAY NAR & NARENCİYE' : 'AMİK OVASI MAHSULLERİ',
+      color: 0xfef3c7,
+      roofColor: idx % 2 === 0 ? 0xdc2626 : 0xca8a04,
+    },
+  ]),
 ];
 
-// Deterministic procedural generator populating dense modern high-rises, plazas & colorful Anatolian apartments across the 2 km metropolis!
+// Deterministic procedural generator populating dense modern high-rises, plazas & colorful Anatolian apartments across the 2.3 km metropolis!
 function generateExpandedCityBuildings(): BuildingCollider[] {
   const result: BuildingCollider[] = [];
-  const xLines = [-820, -660, -500, -360, -240, -146, -92, -36, 20, 82, 138, 240, 360, 500, 660, 800];
-  const zLines = [-780, -620, -460, -320, -210, -120, -60, 0, 60, 120, 210, 320, 460, 620, 780];
+  const xLines = [-960, -820, -660, -500, -360, -240, -146, -92, -36, 20, 82, 138, 240, 360, 500, 660, 800, 960];
+  const zLines = [-940, -780, -620, -460, -320, -210, -120, -60, 0, 60, 120, 210, 320, 460, 620, 780, 940];
 
   const modernColors = [0x1e3a5f, 0x0f2942, 0x334155, 0x164e63, 0x273549, 0x1e293b];
   const modernRoofs = [0x0284c7, 0x38bdf8, 0x0f172a, 0x475569, 0xf59e0b];
@@ -1815,6 +2336,7 @@ function generateExpandedCityBuildings(): BuildingCollider[] {
       };
     }),
     ...ROUNDABOUTS.map((r) => ({ x: r.x, z: r.z, hw: r.outerRadius + 6, hd: r.outerRadius + 6 })),
+    ...CIVIC_LANDMARKS.map((lm) => ({ x: lm.x, z: lm.z, hw: lm.compoundHw, hd: lm.compoundHd })),
     { x: PLAYER_SPAWN.x, z: PLAYER_SPAWN.z, hw: 10, hd: 10 },
     { x: KARAKOL_SPAWN.x, z: KARAKOL_SPAWN.z, hw: 10, hd: 10 },
     { x: 50, z: -127, hw: 12, hd: 12 }, // Sanayi auto-repair zone
@@ -1937,10 +2459,10 @@ function generateExpandedCityBuildings(): BuildingCollider[] {
 const EXPANDED_CITY_BUILDINGS = generateExpandedCityBuildings();
 
 // =========================================================================
-// SIDEWALKS, PARKS, BENCHES, GAZEBOS, TRASH BINS & URBAN TREES (2 KM CITY)
+// SIDEWALKS, PARKS, BENCHES, GAZEBOS, TRASH BINS & URBAN TREES (2.3 KM CITY)
 // =========================================================================
-const URBAN_X_LINES = [-820, -660, -500, -360, -240, -146, -92, -36, 20, 82, 138, 240, 360, 500, 660, 800];
-const URBAN_Z_LINES = [-780, -620, -460, -320, -210, -120, -60, 0, 60, 120, 210, 320, 460, 620, 780];
+const URBAN_X_LINES = [-960, -820, -660, -500, -360, -240, -146, -92, -36, 20, 82, 138, 240, 360, 500, 660, 800, 960];
+const URBAN_Z_LINES = [-940, -780, -620, -460, -320, -210, -120, -60, 0, 60, 120, 210, 320, 460, 620, 780, 940];
 
 function roadHalfWAtX(xCoord: number): number {
   const r = ROADS.find((rd) => rd.axis === 'z' && rd.coord === xCoord);
@@ -1986,6 +2508,7 @@ function generateUrbanSidewalksAndProps(): {
       };
     }),
     ...ROUNDABOUTS.map((r) => ({ x: r.x, z: r.z, hw: r.outerRadius + 2.6, hd: r.outerRadius + 2.6 })),
+    ...CIVIC_LANDMARKS.map((lm) => ({ x: lm.x, z: lm.z, hw: lm.compoundHw - 1.0, hd: lm.compoundHd - 1.0 })),
     ...FOOD_STALLS.map((fs) => ({ x: fs.pos.x, z: fs.pos.z, hw: 2.6, hd: 2.6 })),
     ...TRAFFIC_SIGNS.map((ts) => ({ x: ts.x, z: ts.z, hw: 1.8, hd: 1.8 })),
     ...TRAFFIC_POLICE_POSTS.map((tp) => ({ x: tp.x, z: tp.z, hw: 2.0, hd: 2.0 })),
@@ -2500,6 +3023,11 @@ export function getDistrictName(x: number, z: number): string {
       return m.name;
     }
   }
+  for (const lm of CIVIC_LANDMARKS) {
+    if (Math.abs(x - lm.x) <= lm.compoundHw && Math.abs(z - lm.z) <= lm.compoundHd) {
+      return lm.name;
+    }
+  }
   for (const r of ROUNDABOUTS) {
     if (Math.hypot(x - r.x, z - r.z) <= r.outerRadius + 2) {
       return r.name;
@@ -2525,6 +3053,7 @@ export function getDistrictName(x: number, z: number): string {
   if (z < -105) return '31 Sanayi Sitesi';
   if (z > 240 && x > 220) return 'Defne & Akasya Mahallesi';
   if (z > 68 && x < 240) return 'Harbiye & Defne';
+  if (x > 820) return 'Amanos Etekleri · Orman Bölgesi';
   if (x > 540) return 'Habibi Neccar & Narlıca';
   if (x > 300) return 'Akasya & Esentepe Mahallesi';
   if (x > 138) return 'Kışlasaray Mahallesi';
@@ -2656,8 +3185,8 @@ export function getGroundHeight(x: number, z: number): number {
     return -1.45;
   }
 
-  if (x < -906) {
-    const t = Math.min(1, (-906 - x) / 26);
+  if (x < SEA_X_START + 9) {
+    const t = Math.min(1, (SEA_X_START + 9 - x) / 26);
     return -t * 1.4;
   }
 
@@ -2911,133 +3440,6 @@ function insertColliderIntoGrid(b: BuildingCollider) {
 for (const b of [...BUILDINGS, ...STATIC_PROP_COLLIDERS]) {
   insertColliderIntoGrid(b);
 }
-
-export function registerDynamicBuildingCollider(collider: BuildingCollider): void {
-  if (REGISTERED_COLLIDER_IDS.has(collider.id)) return;
-  BUILDINGS.push(collider);
-  insertColliderIntoGrid(collider);
-}
-
-export interface ExternalBuildingSlot {
-  id: string;
-  template: 'building_big' | 'building_small';
-  x: number;
-  z: number;
-  rotY: number;
-}
-
-export const EXTERNAL_BUILDING_SLOTS: ExternalBuildingSlot[] = (() => {
-  const candidates: { x: number; z: number; template: 'building_big' | 'building_small'; rotY: number }[] = [
-    // Immediate visible inner-city slots (Köprübaşı, Karakol, Harbiye, Asi Kordonu)
-    { x: 46, z: 28, template: 'building_small', rotY: Math.PI },
-    { x: 43, z: -28, template: 'building_small', rotY: 0 },
-    { x: 46, z: 107, template: 'building_small', rotY: Math.PI },
-    { x: -24, z: -19, template: 'building_small', rotY: Math.PI * 0.5 },
-    { x: -24, z: 41, template: 'building_small', rotY: Math.PI * 0.5 },
-    // Neighborhood & district Drive buildings
-    { x: 50, z: 90, template: 'building_small', rotY: Math.PI },
-    { x: 110, z: 90, template: 'building_big', rotY: Math.PI },
-    { x: 110, z: -32, template: 'building_small', rotY: 0 },
-    { x: -64, z: -32, template: 'building_small', rotY: 0 },
-    { x: -64, z: 150, template: 'building_big', rotY: 0 },
-    { x: -118, z: 90, template: 'building_small', rotY: Math.PI },
-    { x: -118, z: -32, template: 'building_big', rotY: 0 },
-    { x: 186, z: -84, template: 'building_big', rotY: -Math.PI * 0.5 },
-    { x: 192, z: 86, template: 'building_big', rotY: Math.PI },
-    { x: 204, z: 24, template: 'building_small', rotY: -Math.PI * 0.5 },
-    { x: -190, z: 28, template: 'building_big', rotY: Math.PI * 0.5 },
-    { x: -190, z: -28, template: 'building_small', rotY: Math.PI * 0.5 },
-    { x: -192, z: 88, template: 'building_big', rotY: 0 },
-    { x: 288, z: -28, template: 'building_small', rotY: 0 },
-    { x: 420, z: 28, template: 'building_big', rotY: Math.PI },
-    { x: 420, z: -90, template: 'building_small', rotY: 0 },
-    { x: 50, z: -172, template: 'building_big', rotY: 0 },
-    { x: 162, z: -168, template: 'building_small', rotY: 0 },
-    { x: -292, z: 90, template: 'building_big', rotY: 0 },
-    { x: -420, z: -28, template: 'building_small', rotY: Math.PI },
-  ];
-
-  const slots: ExternalBuildingSlot[] = [];
-
-  const isClear = (x: number, z: number, template: 'building_big' | 'building_small'): boolean => {
-    const halfSpan = template === 'building_small' ? 4.6 : 6.8;
-    if (x + halfSpan > RIVER_X_MIN - 3 && x - halfSpan < RIVER_X_MAX + 3) return false;
-    for (const r of ROADS) {
-      if (r.axis === 'x') {
-        if (x + halfSpan > r.min && x - halfSpan < r.max && Math.abs(z - r.coord) < r.halfWidth + halfSpan + 1.5) {
-          return false;
-        }
-      } else {
-        if (z + halfSpan > r.min && z - halfSpan < r.max && Math.abs(x - r.coord) < r.halfWidth + halfSpan + 1.5) {
-          return false;
-        }
-      }
-    }
-    if (Math.hypot(x - PLAYER_SPAWN.x, z - PLAYER_SPAWN.z) < 15) return false;
-    if (Math.hypot(x - KARAKOL_SPAWN.x, z - KARAKOL_SPAWN.z) < 15) return false;
-    if (Math.hypot(x - SANAYI_ZONE.pos.x, z - SANAYI_ZONE.pos.z) < 15) return false;
-
-    for (const b of BUILDINGS) {
-      if (Math.abs(x - b.x) < b.w * 0.5 + halfSpan + 1.2 && Math.abs(z - b.z) < b.d * 0.5 + halfSpan + 1.2) {
-        return false;
-      }
-    }
-    for (const p of STATIC_PROP_COLLIDERS) {
-      if (Math.abs(x - p.x) < p.w * 0.5 + halfSpan + 0.6 && Math.abs(z - p.z) < p.d * 0.5 + halfSpan + 0.6) {
-        return false;
-      }
-    }
-    for (const s of ENTERABLE_SHOPS) {
-      if (Math.abs(x - s.x) < s.w * 0.5 + halfSpan + 2.5 && Math.abs(z - s.z) < s.d * 0.5 + halfSpan + 2.5) {
-        return false;
-      }
-    }
-    for (const m of MOSQUES) {
-      const dir = m.facing === 'south' ? 1 : -1;
-      const cz = m.z + dir * (m.courtyardDepth * 0.35);
-      if (Math.abs(x - m.x) < m.w * 0.5 + halfSpan + 6.5 && Math.abs(z - cz) < m.d * 0.5 + m.courtyardDepth * 0.55 + halfSpan + 3.0) {
-        return false;
-      }
-    }
-    for (const rb of ROUNDABOUTS) {
-      if (Math.hypot(x - rb.x, z - rb.z) < rb.outerRadius + halfSpan + 4.0) return false;
-    }
-    for (const c of CAFE_CLUSTERS) {
-      for (const t of c.tables) {
-        if (Math.hypot(x - t.x, z - t.z) < halfSpan + 3.5) return false;
-      }
-    }
-    for (const sl of slots) {
-      if (Math.hypot(x - sl.x, z - sl.z) < 18) return false;
-    }
-    return true;
-  };
-
-  for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i];
-    let placed = false;
-    for (let rad = 0; rad <= 36 && !placed; rad += 6) {
-      for (let dx = -rad; dx <= rad && !placed; dx += 6) {
-        for (let dz = -rad; dz <= rad && !placed; dz += 6) {
-          if (rad > 0 && Math.abs(dx) !== rad && Math.abs(dz) !== rad) continue;
-          const tx = c.x + dx;
-          const tz = c.z + dz;
-          if (isClear(tx, tz, c.template)) {
-            slots.push({
-              id: `ext_bldg_${i}_${c.template}`,
-              template: c.template,
-              x: tx,
-              z: tz,
-              rotY: c.rotY,
-            });
-            placed = true;
-          }
-        }
-      }
-    }
-  }
-  return slots;
-})();
 
 export const CAFE_SEATS: CafeSeatDef[] = CAFE_CLUSTERS.flatMap((cluster) =>
   cluster.tables.flatMap((tbl, tIdx) => {

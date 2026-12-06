@@ -6,7 +6,6 @@ import { MobileControls } from './MobileControls';
 
 interface GameHudProps {
   hud: HudSnapshot;
-  isPreparing?: boolean;
   onStart: () => void;
   onResume: () => void;
   onRestart: () => void;
@@ -54,40 +53,6 @@ const PauseIcon: React.FC = () => (
     <rect x="14" y="4" width="4" height="16" rx="1" />
   </svg>
 );
-
-const AssetProgressBar: React.FC<{
-  progress: HudSnapshot['assetProgress'];
-  isPreparing?: boolean;
-}> = ({ progress, isPreparing }) => {
-  const show = progress.active || isPreparing;
-  if (!show) return null;
-  const pct = progress.active ? progress.percent : 35;
-  const label = progress.active
-    ? progress.stageLabel || '3B modeller hazırlanıyor...'
-    : 'Kadim Şehir Antakya hazırlanıyor...';
-  return (
-    <div
-      data-testid="drive-asset-progress"
-      className="pointer-events-none px-3 py-1.5 rounded-lg bg-[#14100c]/92 border border-[#c59b47]/70 shadow-lg max-w-[270px] w-full"
-    >
-      <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-[#fef08a]">
-        <span className="truncate">{label}</span>
-        <span className="tabular-nums shrink-0 text-[#e7dcc8]">%{pct}</span>
-      </div>
-      <div className="w-full h-1.5 bg-[#292018] rounded-full overflow-hidden mt-1">
-        <div
-          className="h-full bg-gradient-to-r from-[#d97706] via-[#f59e0b] to-[#e6c57a] transition-[width] duration-300"
-          style={{ width: `${Math.max(8, Math.min(100, pct))}%` }}
-        />
-      </div>
-      {progress.warnings.length > 0 && (
-        <div className="text-[9px] text-[#fca5a5] truncate mt-0.5">
-          Yedek model aktif ({progress.warnings.length})
-        </div>
-      )}
-    </div>
-  );
-};
 
 const QUALITY_OPTIONS: { id: GraphicsQuality; label: string }[] = [
   { id: 'medium', label: 'Orta' },
@@ -137,7 +102,6 @@ const GraphicsQualitySelector: React.FC<{
 
 export const GameHud: React.FC<GameHudProps> = ({
   hud,
-  isPreparing = false,
   onStart,
   onResume,
   onRestart,
@@ -160,6 +124,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onChangeGraphicsQuality,
 }) => {
   const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phoneTab, setPhoneTab] = useState<'all' | 'landmark' | 'market' | 'street'>('all');
   // 1. TITLE SCREEN (Mobile-First Touch Entry + Live World Flyover)
   if (hud.phase === 'title') {
     return (
@@ -280,7 +245,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               onChange={onChangeGraphicsQuality}
               compact
             />
-            <AssetProgressBar progress={hud.assetProgress} isPreparing={isPreparing} />
           </div>
         </div>
       </div>
@@ -294,6 +258,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     const carHpPct = Math.max(0, Math.min(100, (hud.vehicleHp / Math.max(1, hud.vehicleMaxHp)) * 100));
 
     const marketPoints = FAST_TRAVEL_POINTS.filter((p) => p.category === 'market');
+    const landmarkPoints = FAST_TRAVEL_POINTS.filter((p) => p.category === 'landmark');
     const streetPoints = FAST_TRAVEL_POINTS.filter((p) => p.category === 'street');
 
     return (
@@ -471,64 +436,120 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             <div className="px-3 py-2 bg-[#162033] border-b border-[#1e293b]">
               <div className="text-[10px] font-bold uppercase tracking-wider text-[#38bdf8]">
-                Hızlı Ulaşım · Konum Seç
+                Hatay Hızlı Ulaşım · Konum Seç
               </div>
               <div className="text-xs font-semibold text-[#e2e8f0] truncate mt-0.5">
                 Şu an: {hud.districtName}
               </div>
+              <div className="grid grid-cols-4 gap-1 mt-2">
+                {(
+                  [
+                    { id: 'all', label: 'Tümü' },
+                    { id: 'landmark', label: 'Kurum' },
+                    { id: 'market', label: 'Market' },
+                    { id: 'street', label: 'Cadde' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setPhoneTab(tab.id)}
+                    className={`py-1 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
+                      phoneTab === tab.id
+                        ? 'bg-[#0284c7] text-[#ffffff]'
+                        : 'bg-[#0f172a] text-[#94a3b8] hover:text-[#e2e8f0]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-2 space-y-2.5">
-              <div>
-                <div className="px-1.5 pb-1 text-[10px] font-black uppercase tracking-wider text-[#fbbf24]">
-                  Marketler
+              {(phoneTab === 'all' || phoneTab === 'landmark') && (
+                <div>
+                  <div className="px-1.5 pb-1 text-[10px] font-black uppercase tracking-wider text-[#4ade80]">
+                    Kurumlar, Çarşı & Pazar
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {landmarkPoints.map((pt) => (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        data-testid={`fast-travel-${pt.id}`}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          setPhoneOpen(false);
+                          onFastTravel(pt.id);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-xl bg-[#1e293b] hover:bg-[#0284c7] border border-[#334155] hover:border-[#7dd3fc] transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#f8fafc] truncate">{pt.label}</div>
+                          <div className="text-[10px] text-[#94a3b8] truncate">{pt.subtitle}</div>
+                        </div>
+                        <span className="text-[11px] font-bold text-[#4ade80] shrink-0">GİT →</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {marketPoints.map((pt) => (
-                    <button
-                      key={pt.id}
-                      type="button"
-                      data-testid={`fast-travel-${pt.id}`}
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        setPhoneOpen(false);
-                        onFastTravel(pt.id);
-                      }}
-                      className="text-left px-2.5 py-2 rounded-xl bg-[#1e293b] hover:bg-[#0284c7] border border-[#334155] hover:border-[#7dd3fc] transition-colors cursor-pointer"
-                    >
-                      <div className="text-xs font-black text-[#ffffff] leading-tight">{pt.label}</div>
-                      <div className="text-[10px] text-[#94a3b8] truncate mt-0.5">{pt.subtitle}</div>
-                    </button>
-                  ))}
-                </div>
-              </div>
+              )}
 
-              <div>
-                <div className="px-1.5 pb-1 text-[10px] font-black uppercase tracking-wider text-[#38bdf8]">
-                  Ana & Diğer Caddeler
+              {(phoneTab === 'all' || phoneTab === 'market') && (
+                <div>
+                  <div className="px-1.5 pb-1 text-[10px] font-black uppercase tracking-wider text-[#fbbf24]">
+                    Marketler
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {marketPoints.map((pt) => (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        data-testid={`fast-travel-${pt.id}`}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          setPhoneOpen(false);
+                          onFastTravel(pt.id);
+                        }}
+                        className="text-left px-2.5 py-2 rounded-xl bg-[#1e293b] hover:bg-[#0284c7] border border-[#334155] hover:border-[#7dd3fc] transition-colors cursor-pointer"
+                      >
+                        <div className="text-xs font-black text-[#ffffff] leading-tight">{pt.label}</div>
+                        <div className="text-[10px] text-[#94a3b8] truncate mt-0.5">{pt.subtitle}</div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex flex-col gap-1">
-                  {streetPoints.map((pt) => (
-                    <button
-                      key={pt.id}
-                      type="button"
-                      data-testid={`fast-travel-${pt.id}`}
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        setPhoneOpen(false);
-                        onFastTravel(pt.id);
-                      }}
-                      className="w-full text-left px-2.5 py-1.5 rounded-xl bg-[#1e293b] hover:bg-[#0284c7] border border-[#334155] hover:border-[#7dd3fc] transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-[#f8fafc] truncate">{pt.label}</div>
-                        <div className="text-[10px] text-[#94a3b8] truncate">{pt.subtitle}</div>
-                      </div>
-                      <span className="text-[11px] font-bold text-[#7dd3fc] shrink-0">GİT →</span>
-                    </button>
-                  ))}
+              )}
+
+              {(phoneTab === 'all' || phoneTab === 'street') && (
+                <div>
+                  <div className="px-1.5 pb-1 text-[10px] font-black uppercase tracking-wider text-[#38bdf8]">
+                    Caddeler & Asi Nehri
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {streetPoints.map((pt) => (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        data-testid={`fast-travel-${pt.id}`}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          setPhoneOpen(false);
+                          onFastTravel(pt.id);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-xl bg-[#1e293b] hover:bg-[#0284c7] border border-[#334155] hover:border-[#7dd3fc] transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#f8fafc] truncate">{pt.label}</div>
+                          <div className="text-[10px] text-[#94a3b8] truncate">{pt.subtitle}</div>
+                        </div>
+                        <span className="text-[11px] font-bold text-[#7dd3fc] shrink-0">GİT →</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </div>
         )}
@@ -555,8 +576,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                 {hud.toastText}
               </div>
             )}
-
-            <AssetProgressBar progress={hud.assetProgress} />
           </div>
 
           {hud.inHome && !hud.inVehicle && (

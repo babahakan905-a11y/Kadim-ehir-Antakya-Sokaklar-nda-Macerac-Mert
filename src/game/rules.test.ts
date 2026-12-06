@@ -6,6 +6,7 @@ import {
   DEFAULT_GAME_MUSIC_LABEL,
   HatayAudioEngine,
   MOSQUE_ADHAN_RADIUS,
+  MOSQUE_ADHAN_SRC,
   REGIONAL_INTERLUDE_DURATION_SEC,
   REGIONAL_MUSIC_TRACKS,
   SCENE_VOICE_CUES,
@@ -14,8 +15,9 @@ import {
 import {
   BUILDINGS,
   CAFE_SEATS,
+  CIVIC_LANDMARKS,
+  EMERGENCY_PARKED_SPOTS,
   ENTERABLE_SHOPS,
-  EXTERNAL_BUILDING_SLOTS,
   FAST_TRAVEL_POINTS,
   FOOD_STALLS,
   MOSQUES,
@@ -31,6 +33,7 @@ import {
   TRAFFIC_SIGNS,
   TRASH_BINS,
   UNDERPASSES,
+  UZUN_CARSI_SHOPS,
   VEHICLE_SPECS,
   WOODEN_GAZEBOS,
   getDistrictName,
@@ -41,7 +44,6 @@ import {
   isInRiverChannel,
   isOnBridge,
   isPointOnAsphaltRoad,
-  registerDynamicBuildingCollider,
   resolveCircleBuildingCollisions,
   resolveGradePassSideWalls,
 } from './worldData';
@@ -545,12 +547,13 @@ test('interior shop furniture colliders block counters, gondolas, fridges and be
   assert.equal(resolveCircleBuildingCollisions({ x: home.x + 7 - 2.3, z: home.z - 6 + 2.5 }, 0.5).collided, true);
 });
 
-test('central scene-based audio & music system maps all 11 uploaded assets, supports intermittent regional interludes, and silences music during speech', () => {
+test('central scene-based audio & music system maps all 12 uploaded assets (including mosque Adhan), supports intermittent regional interludes, and silences music during speech', () => {
   const allPaths = [
     ...Object.values(REGIONAL_MUSIC_TRACKS).map((t) => t.src),
     ...Object.values(SCENE_VOICE_CUES).map((v) => v.src),
+    MOSQUE_ADHAN_SRC,
   ];
-  assert.equal(allPaths.length, 11);
+  assert.equal(allPaths.length, 12);
 
   for (const webPath of allPaths) {
     const diskPath = path.join(process.cwd(), 'public', webPath.replace(/^\/+/, ''));
@@ -656,32 +659,6 @@ test('central scene-based audio & music system maps all 11 uploaded assets, supp
       (globalThis as Record<string, unknown>).Audio = origAudio;
     }
   }
-});
-
-test('external Drive building slots avoid roads/river and registerDynamicBuildingCollider enforces solid AABB bounds', () => {
-  assert.ok(EXTERNAL_BUILDING_SLOTS.length >= 12);
-  for (const slot of EXTERNAL_BUILDING_SLOTS) {
-    assert.equal(isInRiverChannel(slot.x, slot.z), false, `External slot ${slot.id} in river`);
-    assert.equal(isPointOnAsphaltRoad(slot.x, slot.z, 0), false, `External slot ${slot.id} on road`);
-  }
-
-  const testBldg = {
-    id: 'test_dyn_drive_bldg',
-    x: 420,
-    z: 420,
-    w: 12,
-    d: 10,
-    h: 14,
-    kind: 'house' as const,
-    color: 0xffffff,
-    roofColor: 0x333333,
-    visualOnly: true,
-  };
-  registerDynamicBuildingCollider(testBldg);
-  const col = resolveCircleBuildingCollisions({ x: 420.5, z: 420.5 }, 0.6);
-  assert.equal(col.collided, true);
-  const edgeClear = Math.max(Math.abs(col.x - testBldg.x) - testBldg.w * 0.5, Math.abs(col.z - testBldg.z) - testBldg.d * 0.5);
-  assert.ok(edgeClear >= 0.59, `Expected dynamic building pushout >= 0.59, got ${edgeClear}`);
 });
 
 test('distinct mosques have minarets, abdesthane & WC colliders, open doorway, and praying worshipper spots', () => {
@@ -791,22 +768,31 @@ test('overpasses and dal-çık underpasses support multi-level elevations, retai
   assert.equal(sensor.hazardReason, 'none');
 });
 
-test('proximity mosque ezan ramps up inside mosque radius and cuts off immediately when moving away', () => {
+test('proximity mosque ezan plays the real Adhan recording inside mosque radius, retries on gesture unlock, and pauses cleanly when moving away', async () => {
   const audio = new HatayAudioEngine();
   const origAudio = (globalThis as Record<string, unknown>).Audio;
+  const origWindow = (globalThis as Record<string, unknown>).window;
+  const created: MockAdhanAudio[] = [];
+  let blockAutoplay = false;
+
   class MockAdhanAudio {
     public src: string;
     public loop = false;
     public preload = 'auto';
     public volume = 0;
+    public currentTime = 0;
     public paused = true;
     public onended: (() => void) | null = null;
     public onerror: (() => void) | null = null;
     constructor(src = '') {
       this.src = src;
+      created.push(this);
     }
     addEventListener() {}
     play() {
+      if (blockAutoplay) {
+        return Promise.reject(new Error('Autoplay blocked until user gesture'));
+      }
       this.paused = false;
       return Promise.resolve();
     }
@@ -815,25 +801,51 @@ test('proximity mosque ezan ramps up inside mosque radius and cuts off immediate
     }
   }
   (globalThis as Record<string, unknown>).Audio = MockAdhanAudio;
+  (globalThis as Record<string, unknown>).window = {};
 
   try {
-    // Approach within 18m of mosque -> ezan fades in smoothly
+    // 1. Even if autoplay blocks first play(), init() gesture unlock resumes the ezan cleanly
+    blockAutoplay = true;
+    audio.updateMosqueAdhan(18, true, 0.25);
+    await Promise.resolve();
+    assert.equal(created.length, 1);
+    assert.equal(created[0].src, MOSQUE_ADHAN_SRC);
+    assert.equal(created[0].loop, true);
+    assert.equal(created[0].paused, true);
+
+    blockAutoplay = false;
+    audio.init();
+    await Promise.resolve();
+    assert.equal(created[0].paused, false);
+    assert.equal(audio.isMosqueAdhanAudioPlaying(), true);
+
+    // 2. Approach within 18m of Habibi Neccar / Ulu Camii / Defne Camii -> ezan ramps smoothly
     for (let i = 0; i < 10; i++) {
       audio.updateMosqueAdhan(18, true, 0.25);
     }
     assert.ok(audio.getMosqueAdhanLevel() > 0.5);
+    assert.ok(created[0].volume > 0.45);
+    assert.equal(created[0].paused, false);
 
-    // Move beyond MOSQUE_ADHAN_RADIUS -> ezan fades out and stops cleanly
+    // 3. Move beyond MOSQUE_ADHAN_RADIUS -> ezan fades out, pauses, and resets cleanly
     for (let i = 0; i < 15; i++) {
       audio.updateMosqueAdhan(MOSQUE_ADHAN_RADIUS + 20, true, 0.25);
     }
     assert.equal(audio.getMosqueAdhanLevel(), 0);
+    assert.equal(created[0].volume, 0);
+    assert.equal(created[0].paused, true);
+    assert.equal(audio.isMosqueAdhanAudioPlaying(), false);
   } finally {
     audio.dispose();
     if (origAudio === undefined) {
       delete (globalThis as Record<string, unknown>).Audio;
     } else {
       (globalThis as Record<string, unknown>).Audio = origAudio;
+    }
+    if (origWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = origWindow;
     }
   }
 });
@@ -867,6 +879,74 @@ test('multi-pass building collision resolves overlapping interior corners withou
   // Second verification pass ensures resolved point is pushed cleanly outside both intersecting walls
   const recheck = resolveCircleBuildingCollisions({ x: res.x, z: res.z }, 0.54, list);
   assert.equal(recheck.collided, false);
+});
+
+test('expanded map civic landmarks, Uzun Çarşı, Hal Pazar, emergency units & fast travel points are off asphalt roads and jam-free', () => {
+  assert.ok(VEHICLE_SPECS.ambulans);
+  assert.ok(VEHICLE_SPECS.itfaiye);
+
+  assert.equal(CIVIC_LANDMARKS.length, 10);
+  for (const lm of CIVIC_LANDMARKS) {
+    assert.equal(isPointOnAsphaltRoad(lm.x, lm.z, 0), false, `Civic landmark ${lm.id} sits on asphalt road`);
+    assert.equal(isInRiverChannel(lm.x, lm.z), false, `Civic landmark ${lm.id} sits in Asi river`);
+  }
+
+  // Uzun Çarşı contains kuyumcular, Hatay telefoncular & esnaf shops along an open car-free pedestrian corridor
+  assert.ok(UZUN_CARSI_SHOPS.some((s) => s.subCategory === 'kuyumcu'));
+  assert.ok(UZUN_CARSI_SHOPS.some((s) => s.subCategory === 'telefoncu'));
+  assert.ok(UZUN_CARSI_SHOPS.some((s) => s.subCategory === 'esnaf'));
+  for (let px = 266; px <= 334; px += 12) {
+    assert.equal(isPointOnAsphaltRoad(px, -165, 0), false, `Uzun Çarşı corridor at x=${px} hits road`);
+    assert.equal(
+      resolveCircleBuildingCollisions({ x: px, z: -165 }, 0.6, BUILDINGS).collided,
+      false,
+      `Uzun Çarşı pedestrian corridor blocked at x=${px}`
+    );
+  }
+
+  // Hal Pazar aisle is unobstructed and off-road
+  for (let hx = -330; hx <= -270; hx += 15) {
+    assert.equal(isPointOnAsphaltRoad(hx, -159, 0), false, `Hal Pazar corridor at x=${hx} hits road`);
+    assert.equal(
+      resolveCircleBuildingCollisions({ x: hx, z: -159 }, 0.6, BUILDINGS).collided,
+      false,
+      `Hal Pazar pedestrian corridor blocked at x=${hx}`
+    );
+  }
+
+  // Parked Ambulans & İtfaiye sit safely in off-road facility bays
+  assert.equal(EMERGENCY_PARKED_SPOTS.length, 2);
+  for (const em of EMERGENCY_PARKED_SPOTS) {
+    assert.equal(isPointOnAsphaltRoad(em.x, em.z, 0), false, `Emergency unit ${em.kind} parked on road`);
+    assert.equal(
+      resolveCircleBuildingCollisions({ x: em.x, z: em.z }, 1.0, BUILDINGS).collided,
+      false,
+      `Emergency unit ${em.kind} overlaps building`
+    );
+  }
+
+  // Phone fast-travel includes all newly requested Hatay destinations
+  const ftIds = new Set(FAST_TRAVEL_POINTS.map((p) => p.id));
+  for (const req of [
+    'asi_nehri',
+    'hastane',
+    'itfaiye',
+    'belediye_binasi',
+    'tarihi_meclis',
+    'orman_gen_md',
+    'karayollari_gen_md',
+    'ptt_merkez',
+    'ptt_sube',
+    'uzun_carsi_pazar',
+    'hal_pazar',
+  ]) {
+    assert.ok(ftIds.has(req), `Missing phone fast-travel point: ${req}`);
+  }
+
+  const audio = new HatayAudioEngine();
+  audio.updateEmergencySiren(0.8, 0.016);
+  audio.updateEmergencySiren(0, 0.016);
+  audio.dispose();
 });
 
 

@@ -57,16 +57,6 @@ const INITIAL_HUD: HudSnapshot = {
   homeTvOn: true,
   homePos: { x: 106, z: 44 },
   graphicsQuality: 'high',
-  assetProgress: {
-    active: false,
-    percent: 0,
-    stageLabel: '',
-    loadedCount: 0,
-    totalCount: 5,
-    backgroundPending: false,
-    warnings: [],
-    stats: {},
-  },
 };
 
 export default function App() {
@@ -96,10 +86,10 @@ export default function App() {
       setBootRevealed(true);
     } else {
       document.body.dataset.state = 'title';
-      // Keep warm sand-stone preparation backdrop visible briefly on boot, then glide smoothly into the 3D scene
+      // Brief warm sand-stone transition into the 3D scene with zero network wait
       revealTimer = window.setTimeout(() => {
         setBootRevealed(true);
-      }, 420);
+      }, 240);
     }
 
     return () => {
@@ -111,9 +101,7 @@ export default function App() {
     };
   }, []);
 
-  const showWarmPrepBackdrop =
-    hud.phase === 'title' &&
-    (!bootRevealed || (hud.assetProgress.active && !hud.assetProgress.backgroundPending));
+  const showWarmPrepBackdrop = hud.phase === 'title' && !bootRevealed;
 
   return (
     <main className="relative w-screen h-screen overflow-hidden antakya-warm-backdrop">
@@ -127,14 +115,13 @@ export default function App() {
       <div
         aria-hidden="true"
         data-testid="warm-prep-backdrop"
-        className={`absolute inset-0 z-10 pointer-events-none antakya-warm-backdrop transition-opacity duration-700 ease-out ${
+        className={`absolute inset-0 z-10 pointer-events-none antakya-warm-backdrop transition-opacity duration-500 ease-out ${
           showWarmPrepBackdrop ? 'opacity-100' : 'opacity-0'
         }`}
       />
 
       <GameHud
         hud={hud}
-        isPreparing={!bootRevealed}
         onStart={() => {
           setBootRevealed(true);
           engineRef.current?.startGame();
